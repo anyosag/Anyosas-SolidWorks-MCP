@@ -192,6 +192,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `execute_workflow` reports progress before each step, which keeps a
     client's timeout from expiring on a long workflow and lets it cancel
     between steps.
+- **`add_sketch_constraint` takes `midpoint`, and its schema lists every
+  relation.** `relation_type` was a bare string, and the MMPLA Lid build
+  (2026-12-06) couldn't tell which names it took, nor tie a point to a
+  line's middle. It is now one of `horizontal`, `vertical`, `parallel`,
+  `perpendicular`, `tangent`, `coincident`, `concentric`, `midpoint`,
+  `equal`, `symmetric`, `collinear` and `fix`, in any case; another name is
+  `invalid_input` listing them. `midpoint` is `swConstraintType_ATMIDDLE`
+  between a point and a line, and a circle given to it ties its centre. Not
+  yet checked live.
+- **`export_image` says when a top or bottom view shows a flat part's
+  side.** SolidWorks' standard views are Y-up, so `top` and `bottom` look
+  along Y; the MMPLA Lid, modelled Z-up, came out as a side view from
+  `bottom`. When `up_axis` is left out, the adapter reads the model's box
+  for those two views (`GetPartBox`, or `GetBox` for an assembly), and a
+  model whose Z size is at most half its smaller X or Y size gets a
+  `warning` to give `up_axis: "z"` (or `"y"` to keep the view). The reply's
+  `data.model_size_mm` has the size. Not yet checked live.
 
 ### Changed
 
@@ -291,6 +308,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`execute_workflow`'s summary keeps measurements.** It kept a step's
+  scalars and those of each object one level down, so a
+  `get_mass_properties` step came back with only
+  `mass_properties.principal_axes: null` (MMPLA Lid, 2026-12-06): volume,
+  mass and centre of mass are `{value, units}`-style objects one level
+  further. A summary now also keeps any object of scalars that carries
+  `units`.
+- **A chamfer or fillet point given in mm says the points are metres.**
+  `add_chamfer` and `add_fillet` take `'x,y,z'` and `'face:x,y,z'` in
+  metres while every other input is mm, and a point given in mm failed as
+  "No face passes through (20000, 10000, 6000) mm". A missed point more than
+  1 m from the origin now adds that the points are metres and the point to
+  give (`'face:0.02,0.01,0.006'` for 20, 10, 6 mm), and the field's listed
+  description starts with the unit. The units themselves are unchanged.
+- **A section picture taken while SolidWorks is minimized warns.** One came
+  out unreadable on the MMPLA Lid build, though other pictures render while
+  minimized (COM pitfall #38). `export_image` with a `section` and
+  `window_state: minimized` now says to restore SolidWorks with
+  `set_solidworks_window` (asking the user first, since it comes up on their
+  screen), take the picture again and minimize it. It doesn't restore it
+  itself, which would undo the user's choice to keep it minimized.
 - **`check_interference` runs in the background.** It used SolidWorks'
   `InterferenceDetectionManager`, which keeps the assembly in the
   Interference Detection display until it is done, and a user saw it come

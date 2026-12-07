@@ -1133,6 +1133,9 @@ Measured on SW 2026 SP4.1 (`tests/scripts/probe_minimized.py`):
 - **`SaveBMP` renders the model while minimized.** The graphics area keeps its last size
   (`IModelView.FrameWidth` / `FrameHeight`), so `export_image` needs no restore.
   `Frame.SetFocus()` would take the user's focus, so it is skipped while minimized.
+  A *section* picture taken while minimized came out unreadable on the MMPLA Lid
+  build (2026-12-06; reported, not measured here), so `export_image` warns when it
+  takes one that way.
 - **No off-screen restore:** `SetWindowPlacement` moves a rectangle that is wholly off
   screen back onto a monitor, so the window can't be restored off-screen.
 - **The rebuild prompt comes from `ActivateDoc3`'s own argument.** In

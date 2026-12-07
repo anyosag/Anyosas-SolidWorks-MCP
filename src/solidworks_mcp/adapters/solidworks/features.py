@@ -3353,6 +3353,24 @@ def _select_face_edges_by_coord(
     return True
 
 
+def _metres_hint(point: tuple[float, float, float], entity_type: str) -> str:
+    """A note for a missed point that reads as mm: edge points are metres.
+
+    Every other input of the server is mm, so a point given in mm lands
+    metres from the part (MMPLA Lid build, 2026-12-06). Points within 1 m of
+    the origin get no note: there a miss is more likely a point off the edge.
+    """
+    if max(abs(v) for v in point) <= 1.0:
+        return ""
+    prefix = "face:" if entity_type == "FACE" else ""
+    metres = ",".join(f"{v / 1000:g}" for v in point)
+    millimetres = ", ".join(f"{v:g}" for v in point)
+    return (
+        " Edge points here are in metres, not mm like other inputs: for "
+        f"({millimetres}) mm give '{prefix}{metres}'."
+    )
+
+
 def _select_edge_specs(adapter: Any, edge_names: list[str], face_edges: bool) -> None:
     """Clear the selection, then select every spec of ``edge_names`` in order.
 
@@ -3391,22 +3409,28 @@ def _select_edge_specs(adapter: Any, edge_names: list[str], face_edges: bool) ->
         limits.check(f"selecting edge {idx + 1} of {len(edge_names)}")
         sel_name, x, y, z, entity_type = spec
         append = idx > 0  # first edge starts fresh, subsequent ones append
-        if sel_name == "" and entity_type == "FACE" and face_edges:
-            selected = _select_face_edges_by_coord(
-                adapter, x, y, z, append=append, picker=picker
-            )
-        elif sel_name == "":
-            # Coordinate-based: the body edge (or face) nearest the point.
-            selected = _select_edge_by_coord(
-                adapter,
-                x,
-                y,
-                z,
-                append=append,
-                mark=0,
-                entity_type=entity_type,
-                picker=picker,
-            )
+        if sel_name == "":
+            try:
+                if entity_type == "FACE" and face_edges:
+                    selected = _select_face_edges_by_coord(
+                        adapter, x, y, z, append=append, picker=picker
+                    )
+                else:
+                    # Coordinate-based: the body edge (or face) nearest the point.
+                    selected = _select_edge_by_coord(
+                        adapter,
+                        x,
+                        y,
+                        z,
+                        append=append,
+                        mark=0,
+                        entity_type=entity_type,
+                        picker=picker,
+                    )
+            except LookupError as exc:
+                raise LookupError(
+                    f"{exc}{_metres_hint((x, y, z), entity_type)}"
+                ) from exc
         else:
             selected = adapter._attempt(
                 lambda sn=sel_name, _x=x, _y=y, _z=z, _ap=append, _et=entity_type: (
@@ -3417,7 +3441,8 @@ def _select_edge_specs(adapter: Any, edge_names: list[str], face_edges: bool) ->
                 default=False,
             )
         if not selected:
-            raise LookupError(f"Failed to select edge: {edge_name}")
+            hint = _metres_hint((x, y, z), entity_type) if sel_name == "" else ""
+            raise LookupError(f"Failed to select edge: {edge_name}{hint}")
 
 
 def _add_fillet_impl(

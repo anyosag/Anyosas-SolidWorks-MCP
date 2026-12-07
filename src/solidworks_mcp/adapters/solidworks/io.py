@@ -1472,6 +1472,26 @@ def _box_from_metres(raw: Any, method: str) -> dict[str, Any] | None:
     }
 
 
+def model_size_mm(adapter: Any, doc: Any) -> list[float] | None:
+    """A part's or assembly's box size in mm, ``[x, y, z]``, from one call.
+
+    ``IPartDoc.GetPartBox(True)`` or ``IAssemblyDoc.GetBox(0)``: both can be
+    loose on curved faces, which is close enough to tell a part that lies
+    flat. None for another document or a box that doesn't read.
+    """
+    kind = adapter._attempt(lambda: adapter._get_attr_or_call(doc, "GetType"))
+    if kind == 1:
+        part = _sw_type_info.flagged(doc, "IPartDoc")
+        raw = adapter._attempt(lambda: part.GetPartBox(True), default=None)
+    elif kind == 2:
+        assembly = _sw_type_info.flagged(doc, "IAssemblyDoc")
+        raw = adapter._attempt(lambda: assembly.GetBox(0), default=None)
+    else:
+        return None
+    box = _box_from_metres(raw, "box")
+    return box["size"] if box else None
+
+
 def _solid_bodies(adapter: Any, part: Any) -> list[Any] | None:
     """Return the part's solid bodies as wrapped ``IBody2`` dispatches.
 

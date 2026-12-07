@@ -1392,6 +1392,46 @@ async def test_add_sketch_constraint_accepts_plain_arguments():
     assert result["constraint"]["type"] == "equal"
 
 
+def test_add_sketch_constraint_lists_every_relation_the_adapter_takes() -> None:
+    """The schema names each relation (MMPLA field report, 2026-12-06)."""
+    from typing import get_args
+
+    from solidworks_mcp.adapters.solidworks.sketch import RELATION_NAME_MAP
+    from solidworks_mcp.tools.sketching import RelationType
+
+    assert set(get_args(RelationType)) == set(RELATION_NAME_MAP)
+    listed = AddRelationInput.model_json_schema()["properties"]["relation_type"]
+    assert listed["enum"] == list(get_args(RelationType))
+    assert "midpoint" in listed["enum"]
+
+
+def test_a_relation_is_read_in_any_case() -> None:
+    given = AddRelationInput(
+        entity1="Line_1.start", entity2="Line_2", relation_type=" Midpoint "
+    )
+
+    assert given.relation_type == "midpoint"
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_relation_is_invalid_input_naming_the_choices():
+    from solidworks_mcp.tools.sketching import register_sketching_tools
+
+    mcp = _make_mcp()
+    adapter = MockSolidWorksAdapter({})
+    await adapter.connect()
+    await adapter.create_part()
+    await register_sketching_tools(mcp, adapter, _make_config())
+
+    result = await (await _get_tool(mcp, "add_sketch_constraint"))(
+        {"entity1": "Line_1", "entity2": "Line_2", "relation_type": "middle"}
+    )
+
+    assert result["status"] == "error"
+    assert result["error_type"] == "invalid_input"
+    assert "'midpoint'" in result["message"]
+
+
 @pytest.mark.asyncio
 async def test_exit_sketch_gives_the_name_create_sketch_was_asked_for(
     mcp_server, mock_adapter, mock_config

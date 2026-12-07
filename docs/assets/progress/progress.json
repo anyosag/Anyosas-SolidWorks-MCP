@@ -139,7 +139,7 @@
     "family": "sketching",
     "level": "stable",
     "reason": "",
-    "summary": "Add a geometric relation between sketch entities: horizontal, vertical, parallel, perpendicular, tangent, coincident, concentric, equal, symmetric, collinear or fix."
+    "summary": "Add a geometric relation between sketch entities: horizontal, vertical, parallel, perpendicular, tangent, coincident, concentric, midpoint, equal, symmetric, collinear or fix."
    },
    {
     "name": "add_sketch_dimension",

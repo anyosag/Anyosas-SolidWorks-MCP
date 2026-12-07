@@ -53,7 +53,7 @@ from .solidworks.equations import SolidWorksEquationsMixin
 from .solidworks.features import _null_callout, _select_feature_by_name
 from .solidworks.file_ledger import FileLedger, ledger_path
 from .solidworks.holes import SolidWorksHolesMixin
-from .solidworks.io import activate_doc
+from .solidworks.io import activate_doc, model_size_mm
 from .solidworks.loaded_documents import SolidWorksLoadedDocumentsMixin
 from .solidworks.reference_geometry import SolidWorksReferenceGeometryMixin
 from .solidworks.save_bodies import SolidWorksSaveBodiesMixin
@@ -3899,6 +3899,15 @@ class PyWin32Adapter(
                 if hide_components
                 else {}
             )
+            # A top or bottom view's model size, so the tool can say when a
+            # part lying flat in XY (modelled Z-up) is shown from its side.
+            size = (
+                model_size_mm(self, target_doc)
+                if custom_rows is None
+                and orientation in ("top", "bottom")
+                and up_axis == "y"
+                else None
+            )
 
             # Activate target_doc's own MDI window before capturing. Without
             # this, the screenshot renders whatever document
@@ -3994,15 +4003,16 @@ class PyWin32Adapter(
 
                 # Report the size actually written, not the one asked for: the
                 # SaveAs3 fallback ignores width/height.
-                size = bitmap.image_size(resolved)
+                pixels = bitmap.image_size(resolved)
                 return {
                     "file_path": resolved,
                     "format": _os.path.splitext(resolved)[1].lstrip(".").upper()
                     or "PNG",
-                    "dimensions": f"{size[0]}x{size[1]}" if size else "unknown",
+                    "dimensions": f"{pixels[0]}x{pixels[1]}" if pixels else "unknown",
                     "requested_dimensions": f"{width}x{height}",
                     "view": "custom" if custom_rows is not None else orientation,
                     "up_axis": up_axis,
+                    **({"model_size_mm": size} if size else {}),
                     "view_axes": view_turned["axes"] if view_turned else None,
                     "zoomed_to_fit": zoomed,
                     "zoom_box_mm": list(zoom_box) if zoom_box is not None else None,

@@ -430,7 +430,8 @@ class WorkflowInput(CompatInput):
         description=(
             "'summary': each step that worked gives its status, message, own "
             "warning and small facts (the scalar values of its reply and of each "
-            "object in it, such as `extrusion.name`, and the checks "
+            "object in it, such as `extrusion.name`, measurements with their "
+            "units, such as `mass_properties.volume`, and the checks "
             "`measured_change`, `mesh_check` and `file_check`); 'full': each "
             "step's whole reply, as `result`. A failed step always gives its "
             "whole reply."
@@ -912,13 +913,29 @@ def _inline_asked(arguments: dict[str, Any]) -> bool | None:
 _CHECK_BLOCKS = frozenset({"measured_change", "mesh_check", "file_check"})
 
 
+def _is_measure(value: Any) -> bool:
+    """Whether ``value`` is a measurement: scalars with their ``units``.
+
+    ``{value, units}``, ``{x, y, z, units}``. ``get_mass_properties`` gives
+    its volume, mass and centre of mass this way inside ``mass_properties``,
+    and a summary step kept only ``principal_axes: null`` of it (MMPLA Lid,
+    2026-12-06).
+    """
+    return (
+        isinstance(value, dict)
+        and "units" in value
+        and all(isinstance(item, _SCALARS) for item in value.values())
+    )
+
+
 def _small_facts(mapping: dict[str, Any]) -> dict[str, Any]:
-    """A reply's (or one of its objects') scalar values and its check blocks."""
+    """A reply's (or one of its objects') scalars, measurements and check blocks."""
     return {
         key: value
         for key, value in mapping.items()
         if isinstance(value, _SCALARS)
         or (key in _CHECK_BLOCKS and isinstance(value, dict))
+        or _is_measure(value)
     }
 
 

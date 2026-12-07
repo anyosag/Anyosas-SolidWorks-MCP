@@ -1354,10 +1354,11 @@ class AddFilletInput(CompatInput):
     edge_names: list[str] = Field(
         default_factory=list,
         description=(
-            "Edges (or faces) to fillet. Accepts a topology name (e.g. "
-            "'Edge<1>'), a coordinate hint in metres ('x,y,z') to select the "
-            "nearest edge, or 'face:x,y,z' to select a whole face — which "
-            "fillets every edge bounding it in one call. Prefer 'face:' over "
+            "Edges or faces to fillet: 'Edge<1>', 'x,y,z' or 'face:x,y,z' in metres, "
+            "not mm. A topology name (e.g. 'Edge<1>'), a point in metres "
+            "('x,y,z', 0.05 for 50 mm) to select the nearest edge, or "
+            "'face:x,y,z' to select a whole face — which fillets every edge "
+            "bounding it in one call. Prefer 'face:' over "
             "a coordinate on an edge that sits exactly on a shared boundary "
             "between two faces (e.g. a hole rim flush with a flat face): the "
             "nearest-edge match there can silently resolve to a different, "
@@ -1415,10 +1416,11 @@ class AddChamferInput(CompatInput):
     edge_names: list[str] = Field(
         default_factory=list,
         description=(
-            "Edges (or faces) to chamfer. Accepts a topology name (e.g. "
-            "'Edge<1>'), a coordinate hint in metres ('x,y,z') to select the "
-            "nearest edge, or 'face:x,y,z' to select a whole face — which "
-            "chamfers every edge bounding it in one call. Prefer 'face:' over "
+            "Edges or faces to chamfer: 'Edge<1>', 'x,y,z' or 'face:x,y,z' in "
+            "metres, not mm. A topology name (e.g. 'Edge<1>'), a point in "
+            "metres ('x,y,z', 0.05 for 50 mm) to select the nearest edge, or "
+            "'face:x,y,z' to select a whole face — which chamfers every edge "
+            "bounding it in one call. Prefer 'face:' over "
             "a coordinate on an edge that sits exactly on a shared boundary "
             "between two faces (e.g. a hole rim flush with a flat face): the "
             "nearest-edge match there can silently resolve to a different, "
