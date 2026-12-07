@@ -319,6 +319,27 @@ DEFAULT_RULES: tuple[ErrorRule, ...] = (
         ),
         patterns=(r"\bfailed to create extrusion feature\b",),
     ),
+    # A chamfer SolidWorks returned nothing for (``InsertFeatureChamfer``
+    # null, in ``adapters/solidworks/features.py``). The TubeRack build
+    # (2026-11-24): a face given as 'face:x,y,z' whose boundary mixed concave
+    # inside-corner edges with convex end edges failed every time, while a
+    # face of convex edges alone (its tangent edges skipped) and one of
+    # concave edges alone (material added) both built.
+    ErrorRule(
+        error_type="feature_not_built",
+        hint=(
+            "SolidWorks made no chamfer from the edges or face it was given. "
+            "When a face was given ('face:x,y,z'), the usual cause is a boundary "
+            "that mixes convex edges (outside corners, which a chamfer cuts) "
+            "with concave ones (inside corners, which it fills): one chamfer "
+            "often can't take both. Select one kind with select_edges "
+            "(face_point [x, y, z] mm on that face, convexity 'convex' or "
+            "'concave'), call add_chamfer with no edge_names, and chamfer the "
+            "other kind in a second call if it needs one. A distance longer "
+            "than a face beside the edge fails the same way: try a smaller one."
+        ),
+        patterns=(r"\bfailed to create chamfer\b",),
+    ),
     # A pattern SolidWorks made nothing of, with a Thread feature listed
     # (``pattern_seeds.SeedPlan.refusal``). Before the pattern rule below: with
     # both named, the thread is the likelier cause, the seeds being left out.

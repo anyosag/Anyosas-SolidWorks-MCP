@@ -279,6 +279,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hint names that cause and fix, says to reuse the exact coordinates of
   earlier features, and adds a draft angle that closes the profile before
   the depth. Contours that cross keep their own hint.
+- **A chamfer SolidWorks built nothing from says why it usually happens.**
+  On the TubeRack build (2026-11-24), `add_chamfer` on a face
+  (`'face:x,y,z'`) whose boundary mixed concave inside-corner edges with
+  convex end edges failed every time, while the convex edges alone and the
+  concave edges alone both built. "Failed to create chamfer" is
+  `feature_not_built` now, not `operation_failed`, and its hint says to
+  select one kind with `select_edges` (`convexity`), chamfer it with no
+  `edge_names`, and chamfer the other kind in a second call; or to try a
+  smaller distance.
 
 ### Fixed
 

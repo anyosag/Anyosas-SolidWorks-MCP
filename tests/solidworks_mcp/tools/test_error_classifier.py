@@ -63,6 +63,11 @@ def classifier() -> ErrorClassifier:
             "feature_not_built",
         ),
         (
+            "Failed to add chamfer: Error in add_chamfer: Failed to create "
+            "chamfer (InsertFeatureChamfer: None)",
+            "feature_not_built",
+        ),
+        (
             f"COM error in x: ({DISP_E_TYPEMISMATCH}, 'Type mismatch.', None, None)",
             "com_type_mismatch",
         ),
@@ -385,6 +390,23 @@ def test_a_boss_that_built_nothing_hints_at_near_coincident_faces(
     assert "near-coincident faces" in found.hint
     assert "0.3 mm past that face into the solid" in found.hint
     assert "exact coordinates" in found.hint
+
+
+def test_a_chamfer_that_built_nothing_hints_at_mixed_convex_and_concave_edges(
+    classifier: ErrorClassifier,
+) -> None:
+    # The TubeRack build: 'face:x,y,z' on a face whose boundary mixed concave
+    # inside-corner edges with convex end edges gave only this.
+    found = classifier.classify(
+        "Failed to add chamfer: Error in add_chamfer: Failed to create chamfer "
+        "(InsertFeatureChamfer: None)"
+    )
+
+    assert found.error_type == "feature_not_built"
+    assert "mixes convex edges" in found.hint
+    assert "convexity 'convex' or 'concave'" in found.hint
+    assert "add_chamfer with no edge_names" in found.hint
+    assert "smaller one" in found.hint
 
 
 def test_crossing_contours_keep_their_own_hint(classifier: ErrorClassifier) -> None:
