@@ -199,8 +199,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `perpendicular`, `tangent`, `coincident`, `concentric`, `midpoint`,
   `equal`, `symmetric`, `collinear` and `fix`, in any case; another name is
   `invalid_input` listing them. `midpoint` is `swConstraintType_ATMIDDLE`
-  between a point and a line, and a circle given to it ties its centre. Not
-  yet checked live.
+  between a point and a line, and a circle given to it ties its centre.
+  Checked live (`tests/scripts/probe_mmpla_fixes.py`, 2026-12-07): a
+  circle's centre and a line's start both land at a fixed line's middle.
 - **`export_image` says when a top or bottom view shows a flat part's
   side.** SolidWorks' standard views are Y-up, so `top` and `bottom` look
   along Y; the MMPLA Lid, modelled Z-up, came out as a side view from
@@ -208,7 +209,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for those two views (`GetPartBox`, or `GetBox` for an assembly), and a
   model whose Z size is at most half its smaller X or Y size gets a
   `warning` to give `up_axis: "z"` (or `"y"` to keep the view). The reply's
-  `data.model_size_mm` has the size. Not yet checked live.
+  `data.model_size_mm` has the size. Checked live the same way: a Z-up
+  100 x 80 x 12 mm plate's `bottom` showed only its 12 mm edge and got the
+  warning; with `up_axis: "z"`, or for the same plate modelled Y-up, no
+  warning.
 
 ### Changed
 
@@ -322,6 +326,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1 m from the origin now adds that the points are metres and the point to
   give (`'face:0.02,0.01,0.006'` for 20, 10, 6 mm), and the field's listed
   description starts with the unit. The units themselves are unchanged.
+  Checked live: `face:50,40,12` on a 12 mm plate was refused with the
+  point to give, and that point chamfered the face.
 - **A section picture taken while SolidWorks is minimized warns.** One came
   out unreadable on the MMPLA Lid build, though other pictures render while
   minimized (COM pitfall #38). `export_image` with a `section` and
