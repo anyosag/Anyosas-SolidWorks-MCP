@@ -26,9 +26,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from .com_utils import as_list
 from .com_utils import attempt as _attempt
-from .com_utils import flag as _flag
 from .edge_convexity import CONVEXITIES, ConvexityReader
 from .edge_index import (
     SECONDS_PER_EDGE,
@@ -42,6 +40,7 @@ from .edge_index import (
 )
 from .face_selection import EDGE_TYPES, FaceEdgeSelector, side_vector
 from .persist_ids import ids_problem, missing_ids_message, resolve
+from .raw_dispatch import call, wrap_all
 
 #: The sources an edge query may name; none of them means every edge.
 EDGE_SOURCES = ("feature", "face_point", "side", "plane", "between_faces", "edge_ids")
@@ -881,8 +880,8 @@ class EdgeRuleSelector:
             raise LookupError(
                 f"Feature {name!r} not found; list_features names the features."
             )
-        _flag(self._adapter, feature, "GetFaces")
-        faces = as_list(_attempt(self._adapter, lambda: feature.GetFaces()))
+        listed = _attempt(self._adapter, lambda: call(feature, "IFeature", "GetFaces"))
+        faces = wrap_all(listed, "IFace2", "GetFaces")
         if not faces:
             raise LookupError(
                 f"Feature {name!r} has no faces in the body (a sketch, plane or "
@@ -904,9 +903,8 @@ class EdgeRuleSelector:
 
     def _body_name_of(self, face: Any) -> str | None:
         """The name of the body a face is on (``IFace2.GetBody``, ``IBody2.Name``)."""
-        self.index.flag_once(face, "GetBody")
-        body = _attempt(self._adapter, lambda: face.GetBody())
-        name = _attempt(self._adapter, lambda: body.Name)
+        body = _attempt(self._adapter, lambda: call(face, "IFace2", "GetBody"))
+        name = _attempt(self._adapter, lambda: call(body, "IBody2", "Name"))
         return str(name) if name else None
 
     def _between(

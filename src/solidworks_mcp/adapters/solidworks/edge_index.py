@@ -16,6 +16,14 @@ reads the part lazily and keeps what it has read:
   before it is described;
 * each edge's description (``face_selection.describe_edge``), read once.
 
+Bodies, faces and edges are read through ``IDispatch.Invoke``
+(``raw_dispatch.call``), and the faces and edges kept are wrapped without
+a round trip (``raw_dispatch.wrap``). Through pywin32's own wrappers each
+face and edge cost two round trips to wrap and one a name to flag: on a
+copy of TubeRack_v9 (4,283 faces, 10,055 edges) ``select_edges`` with five
+feature sources and an ``inside_box`` took 421 s that way, most of it
+wrapping and flagging objects read once (``probe_select_edges_speed.py``).
+
 An edge lies on both faces it bounds, so it can lie inside a box only if
 both faces' boxes reach the box. With the identity checked, an edge listed by
 only one face near the box is left out unread. On a merged body one face
@@ -65,6 +73,7 @@ from .com_utils import as_list
 from .com_utils import attempt as _attempt
 from .com_utils import flag as _flag
 from .face_selection import describe_edge
+from .raw_dispatch import call, wrap_all
 
 #: ``((xmin, ymin, zmin), (xmax, ymax, zmax))`` in metres.
 Box = tuple[tuple[float, float, float], tuple[float, float, float]]
@@ -300,9 +309,10 @@ class PartIndex:
         """``IBody2.GetBodyBox``, read once."""
         if not body.box_read:
             body.box_read = True
-            self.flag_once(body.handle, "GetBodyBox")
             body.box = box_from_corners(
-                _attempt(self._adapter, lambda: body.handle.GetBodyBox())
+                _attempt(
+                    self._adapter, lambda: call(body.handle, "IBody2", "GetBodyBox")
+                )
             )
             self.counts["body_boxes"] += 1
         return body.box
@@ -311,7 +321,7 @@ class PartIndex:
         """``IBody2.Name`` (a property), read once."""
         if not body.name_read:
             body.name_read = True
-            name = _attempt(self._adapter, lambda: body.handle.Name)
+            name = _attempt(self._adapter, lambda: call(body.handle, "IBody2", "Name"))
             body.name = str(name) if name else None
         return body.name
 
@@ -334,9 +344,12 @@ class PartIndex:
     def faces(self, body: IndexedBody) -> list[IndexedFace]:
         """A body's faces (``IBody2.GetFaces``), read once."""
         if body.faces is None:
-            self.flag_once(body.handle, "GetFaces")
-            raw = as_list(_attempt(self._adapter, lambda: body.handle.GetFaces()))
-            body.faces = [IndexedFace(face) for face in raw]
+            listed = _attempt(
+                self._adapter, lambda: call(body.handle, "IBody2", "GetFaces")
+            )
+            body.faces = [
+                IndexedFace(face) for face in wrap_all(listed, "IFace2", "GetFaces")
+            ]
         return body.faces
 
     def face_box(self, face: IndexedFace) -> Box | None:
@@ -344,16 +357,15 @@ class PartIndex:
         if not face.box_read:
             limits.check("reading face boxes")
             face.box_read = True
-            self.flag_once(face.handle, "GetBox")
             face.box = box_from_corners(
-                _attempt(self._adapter, lambda: face.handle.GetBox())
+                _attempt(self._adapter, lambda: call(face.handle, "IFace2", "GetBox"))
             )
             self.counts["face_boxes"] += 1
         return face.box
 
     def _raw_edges(self, face: Any) -> list[Any]:
-        self.flag_once(face, "GetEdges")
-        return as_list(_attempt(self._adapter, lambda: face.GetEdges()))
+        listed = _attempt(self._adapter, lambda: call(face, "IFace2", "GetEdges"))
+        return wrap_all(listed, "IEdge", "GetEdges")
 
     def read_edges(self, faces: list[IndexedFace]) -> None:
         """Read the edges of each face not read yet, one handle per edge.
@@ -400,8 +412,10 @@ class PartIndex:
     def body_edges(self, body: IndexedBody) -> list[Any]:
         """A body's edges (``IBody2.GetEdges``), read once, each once."""
         if body.edges is None:
-            self.flag_once(body.handle, "GetEdges")
-            raw = as_list(_attempt(self._adapter, lambda: body.handle.GetEdges()))
+            listed = _attempt(
+                self._adapter, lambda: call(body.handle, "IBody2", "GetEdges")
+            )
+            raw = wrap_all(listed, "IEdge", "GetEdges")
             body.edges = (
                 [self._edges.get(e) for e in raw] if self.edge_identity else raw
             )
@@ -426,8 +440,10 @@ class PartIndex:
         total = 0
         for body in bodies:
             if body.edges is None:
-                self.flag_once(body.handle, "GetEdgeCount")
-                count = _attempt(self._adapter, lambda b=body: b.handle.GetEdgeCount())
+                count = _attempt(
+                    self._adapter,
+                    lambda b=body: call(b.handle, "IBody2", "GetEdgeCount"),
+                )
                 if (
                     isinstance(count, int)
                     and not isinstance(count, bool)

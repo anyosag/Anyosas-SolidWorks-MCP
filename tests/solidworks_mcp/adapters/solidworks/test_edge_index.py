@@ -73,7 +73,11 @@ def _edges_mm(kept: list[tuple[Any, dict[str, Any]]]) -> set[tuple[Any, ...]]:
 
 
 def test_a_boxed_rule_reads_a_sixteenth_of_what_every_edge_costs() -> None:
-    """The measured reduction: 1,803 COM reads instead of 29,166."""
+    """The measured reduction: 904 COM reads instead of 15,558.
+
+    1,803 against 29,166 while every name read was flagged first; reads
+    through ``raw_dispatch.call`` flag nothing.
+    """
     model, log = pocket_plate()
     rule = {"inside_box": pocket_box_mm(3, 4), "edge_type": "linear"}
     old_infos, old_reads = _old_path(pocket_plate()[0])
@@ -84,8 +88,8 @@ def test_a_boxed_rule_reads_a_sixteenth_of_what_every_edge_costs() -> None:
 
     assert _edges_mm(kept) == _edges_mm(expected)
     assert len(kept) == 12  # the pocket's rims, floor edges and corners
-    assert old_reads == 29_166
-    assert log.total == 1_803
+    assert old_reads == 15_558
+    assert log.total == 904
     assert log.total * 16 < old_reads
     # Where they went: one box per face of the plate (the block is left out
     # by its body box), and 12 edges described instead of 1,944.
@@ -111,11 +115,12 @@ def test_the_second_call_on_an_unchanged_part_reads_only_its_stamp() -> None:
         [{"inside_box": pocket_box_mm(5, 5)}, rule], again.candidates
     )
 
-    # The stamp (flag + call), then the other pocket's five faces' edges and
-    # its 12 edges described; the face boxes, the top face's edges and the
-    # first pocket's edges come from the kept index.
+    # The stamp (flag + call), then the other pocket's five faces' edges (a
+    # call each) and its 12 edges described (seven calls each); the face
+    # boxes, the top face's edges and the first pocket's edges come from the
+    # kept index.
     assert again.index.reused
-    assert log.total - first == 2 + 5 * 2 + 12 * 14
+    assert log.total - first == 2 + 5 + 12 * 7
     assert len(kept) == 24
 
 

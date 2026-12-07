@@ -240,6 +240,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `edge_scan_too_large` at once, with the count and the time the scan would
   take; `scan_whole_part: true` scans anyway. Unscoped scans took 33 of the
   tool's 42 minutes in the sampled sessions.
+- **`select_edges` reads and selects edges through `IDispatch.Invoke`.**
+  pywin32 wrapped every face, edge, curve and vertex read, two round trips
+  each, and flagged each name called on it, one more. On a copy of
+  TubeRack_v9 (4,283 faces, 10,055 edges) a query with five feature
+  sources and an `inside_box` took 421 s for 946 edges, most of it
+  wrapping and flagging objects read once. Members are now called through
+  `Invoke` with each DISPID read once (`adapters/solidworks/raw_dispatch.py`);
+  the faces and edges kept are wrapped from the first one's type info,
+  without a round trip; and without `append` the edges are selected in one
+  `MultiSelect2` call (3.9 s against 23.5 s one by one), still all or
+  nothing: when it doesn't select every edge, they are selected one by one,
+  which names any that refuse. Piece by piece, an edge is described in
+  44.7 ms (was 102.5) and a face box read in 4.3 ms (8.9), measured with
+  Blender rendering alongside. `select_face_edges`, `get_selected_entities`
+  and `query_geometry` read through the same paths. Not yet timed end to
+  end.
 - **`delete_feature` no longer lists the whole feature tree twice.** It
   follows the feature's children before deleting and checks each by name
   afterwards, listing the tree only when the count changed by a different

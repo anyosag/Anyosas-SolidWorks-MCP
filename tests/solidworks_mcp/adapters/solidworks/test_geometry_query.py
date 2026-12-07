@@ -71,13 +71,13 @@ def _kinds(entries: list[dict[str, Any]]) -> list[tuple[str, float]]:
 # ---- the read counts -------------------------------------------------------------
 
 
-def test_the_first_query_starts_from_the_picks_and_reads_310_calls() -> None:
+def test_the_first_query_starts_from_the_picks_and_reads_252_calls() -> None:
     model, log = query_plate()
 
     reply = gq.query_geometry(_Adapter(model), POCKET, 2.6)
 
-    assert _old_reads(query_plate()[0]) == 29_166
-    assert log.total == 310
+    assert _old_reads(query_plate()[0]) == 15_558
+    assert log.total == 252
     assert reply["method"] == "pick" and reply["complete"] is False
     assert (reply["faces_found"], reply["edges_found"]) == (6, 8)
     # The floor (and the fake top face, a rectangle without its pockets),
@@ -116,13 +116,13 @@ def test_read_all_reads_the_boxes_once_and_then_a_query_costs_almost_nothing() -
     assert full["method"] == "index" and full["complete"] is True
     assert (full["faces_found"], full["edges_found"]) == (6, 8)
     assert full["read"]["face_boxes"] == 806
-    # 806 boxes (1,612 calls), 18 measured, 14 described with ids and bodies.
-    assert first == 1_844
+    # 806 boxes (a call each), 18 measured, 14 described with ids and bodies.
+    assert first == 973
     # The other pocket without read_all: the kept boxes make it complete.
     assert other["method"] == "index" and other["complete"] is True
     assert other["read"]["kept_from_earlier_call"] is True
     assert other["read"]["face_boxes"] == 0
-    assert second == 211  # 13 new descriptions with their ids
+    assert second == 150  # 13 new descriptions with their ids
     # The same point again: the stamp, and one call per entity measured.
     assert third == 2 + 18
     assert again["read"]["described"] == 0
@@ -169,8 +169,8 @@ def test_nothing_near_reads_only_the_bodies() -> None:
     assert reply["faces"] == [] and reply["edges"] == []
     assert (reply["faces_found"], reply["edges_found"]) == (0, 0)
     assert reply["complete"] is True and reply["read"]["bodies_near"] == 0
-    # The stamp, the body list, two body boxes (flag and call each).
-    assert log.total == 2 + 2 + 4
+    # The stamp and the body list (flag and call each), two body boxes.
+    assert log.total == 2 + 2 + 2
 
 
 def test_picks_that_reach_nothing_fall_back_to_the_index() -> None:

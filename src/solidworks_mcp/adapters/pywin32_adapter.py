@@ -39,6 +39,7 @@ from .solidworks import (
     feature_editing,
     feature_pane,
     limits,
+    raw_dispatch,
     saving,
     stl_settings,
     view_matrix,
@@ -1091,8 +1092,10 @@ class _ComSessionCoordinator:
         """Drop the document and sketch handles of a SolidWorks that has exited.
 
         Every handle into the old process goes: the documents, the sketch and
-        its entities, and the edge index (edges of a document there).
+        its entities, the edge index (edges of a document there), and the
+        type info ``raw_dispatch`` shares between wrappers.
         """
+        raw_dispatch.forget()
         adapter = self._adapter
         adapter.currentModel = None
         adapter.currentSketch = None
