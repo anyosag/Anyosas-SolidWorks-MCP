@@ -506,8 +506,14 @@ def face_picks(adapter: Any, faces: list[Any]) -> dict[str, Any]:
     sw_type_info.flag_members(manager, "GetSelectedObjectCount2")
     before = manager.GetSelectedObjectCount2(-1)
     picker = edge_index.PartIndex(adapter, model, None)
+    why = _watch_picks(picker)
     picked, pick_s = _timed(lambda: [picker.pick_face(point) for _f, point in points])
     after = manager.GetSelectedObjectCount2(-1)
+    why["pick_is_the_sampled_face"] = sum(
+        1
+        for (face, _point), found in zip(points, picked, strict=True)
+        if found is not None and sw_type_info.same_com_object(found.handle, face)
+    )
     boxes = edge_index.PartIndex(adapter, model, None)
     boxes.pick_face = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
 
@@ -532,26 +538,87 @@ def face_picks(adapter: Any, faces: list[Any]) -> dict[str, Any]:
         "points": len(points),
         "picked": sum(1 for face in picked if face is not None),
         "pick_ms": _per_ms(pick_s, len(points)),
+        "found_by_boxes": sum(1 for face in found if face is not None),
         "boxes_s": round(box_s, 3),
         "boxes_face_boxes": boxes.counts["face_boxes"],
         "found_both_ways": both,
         "same_face_both_ways": same,
         "selection_before": before,
         "selection_after": after,
+        "why": why,
     }
 
 
-def _feature_box(feature: Any) -> edge_index.Box | None:
-    """``IFeature.GetBox``: its box through its in/out ``VARIANT`` argument, or None."""
-    import pythoncom
+def _watch_picks(picker: Any) -> dict[str, Any]:
+    """Count where each of ``picker``'s face picks stops: the pick, the body, the distance.
 
-    disp = _raw(feature)
-    dispid = disp.GetIDsOfNames(0, "GetBox")
-    # (VT_BOOL) GetBox([in, out] VARIANT* BBox), as the makepy wrapper declares it.
-    ok, box = disp.InvokeTypes(
-        dispid, 0, DISPATCH_METHOD, (11, 0), ((16396, 3),), pythoncom.Empty
-    )
-    return edge_index.box_from_corners(box) if ok else None
+    Wraps the index's own steps (``_pick``, ``_one_pick``, ``_on_bodies``,
+    ``distance``) on this one object; nothing else changes. ``kept_on_try``
+    counts, for each point, which pick kept its face: 1 the view's
+    (``SelectByID2``), 2 to 7 the rays along +X, -X, +Y, -Y, +Z, -Z; 0 none.
+    """
+    why: dict[str, Any] = {
+        "pick_selected_one": 0,
+        "pick_selected_none": 0,
+        "on_the_bodies": 0,
+        "not_on_the_bodies": 0,
+        "kept_on_try": {},
+        "distances_mm": [],
+    }
+    pick, one_pick = picker._pick, picker._one_pick
+    on_bodies, distance = picker._on_bodies, picker.distance
+
+    def watched_pick(kind: str, point: Any, keep: Any) -> Any:
+        tried = picker.counts[f"{kind.lower()}_picks"]
+        entity = pick(kind, point, keep)
+        used = picker.counts[f"{kind.lower()}_picks"] - tried
+        key = str(used if entity is not None else 0)
+        why["kept_on_try"][key] = why["kept_on_try"].get(key, 0) + 1
+        return entity
+
+    def watched_one_pick(manager: Any, before: int, attempt: Any) -> Any:
+        entity = one_pick(manager, before, attempt)
+        why["pick_selected_one" if entity is not None else "pick_selected_none"] += 1
+        return entity
+
+    def watched_on_bodies(face: Any, bodies: Any) -> bool:
+        held = on_bodies(face, bodies)
+        why["on_the_bodies" if held else "not_on_the_bodies"] += 1
+        if not held and "names_when_not_on_bodies" not in why:
+            # Is it the same body by name, but another COM object?
+            body = call(face, "IFace2", "GetBody")
+            why["names_when_not_on_bodies"] = {
+                "face_body": None if body is None else call(body, "IBody2", "Name"),
+                "bodies": [picker.body_name(b) for b in picker.bodies()],
+            }
+        return held
+
+    def watched_distance(entity: Any, point: Any) -> float | None:
+        measured = distance(entity, point)
+        why["distances_mm"].append(
+            None if measured is None else round(measured * 1000.0, 6)
+        )
+        return measured
+
+    picker._pick = watched_pick
+    picker._one_pick = watched_one_pick
+    picker._on_bodies = watched_on_bodies
+    picker.distance = watched_distance
+    return why
+
+
+def _feature_box(feature: Any) -> edge_index.Box | None:
+    """``IFeature.GetBox``: its box through its byref ``VARIANT``, or None.
+
+    ``io._byref_variant`` (``VARIANT(VT_BYREF | VT_VARIANT, None)``), as
+    ``GetWhatsWrong`` takes its out-arrays (confirmed live on R2026x);
+    ``InvokeTypes`` with ``pythoncom.Empty`` gave "Type mismatch".
+    """
+    from solidworks_mcp.adapters.solidworks.io import _byref_variant
+
+    box = _byref_variant()
+    ok = call(feature, "IFeature", "GetBox", box)
+    return edge_index.box_from_corners(getattr(box, "value", None)) if ok else None
 
 
 def _box_union(boxes: list[edge_index.Box | None]) -> edge_index.Box | None:
@@ -587,13 +654,17 @@ def feature_boxes(adapter: Any) -> dict[str, Any]:
     while feature is not None:
         features.append(feature)
         feature = call(feature, "IFeature", "GetNextFeature")
-    owned = 0
+    owned, box_errors = 0, []
     for feature in features:
         faces = as_list(call(feature, "IFeature", "GetFaces"))
         if not faces:
             continue
         owned += len(faces)
-        box, seconds = _timed(lambda f=feature: _feature_box(f))
+        try:
+            box, seconds = _timed(lambda f=feature: _feature_box(f))
+        except Exception as error:  # noqa: BLE001 - recorded, the rest still read
+            box, seconds = None, 0.0
+            box_errors.append(f"{type(error).__name__}: {error}")
         feature_box_s += seconds
         union = _box_union(
             [
@@ -623,6 +694,8 @@ def feature_boxes(adapter: Any) -> dict[str, Any]:
         "faces_owned": owned,
         "body_faces": body_faces,
         "feature_box_ms": _per_ms(feature_box_s, len(rows)),
+        "box_errors": len(box_errors),
+        "first_box_error": box_errors[0] if box_errors else None,
         "not_held": [row for row in rows if not row["box_holds_faces"]][:15],
     }
 

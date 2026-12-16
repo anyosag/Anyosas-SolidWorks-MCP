@@ -61,7 +61,7 @@ from __future__ import annotations
 import math
 import os
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -96,6 +96,25 @@ SECONDS_PER_EDGE = 0.1
 #: :func:`scan_limit` when ``SOLIDWORKS_MCP_EDGE_SCAN_LIMIT`` isn't set:
 #: about 50 s of describing.
 DEFAULT_SCAN_LIMIT = 500
+
+#: ``swSelectType_e`` for ``SelectByRay``: swSelEDGES and swSelFACES.
+SEL_TYPES = {"EDGE": 1, "FACE": 2}
+
+#: The directions a ray pick is fired along through the point, as
+#: ``geometry_query.RAY_DIRECTIONS``.
+RAY_DIRECTIONS: tuple[Point, ...] = (
+    (1.0, 0.0, 0.0),
+    (-1.0, 0.0, 0.0),
+    (0.0, 1.0, 0.0),
+    (0.0, -1.0, 0.0),
+    (0.0, 0.0, 1.0),
+    (0.0, 0.0, -1.0),
+)
+
+#: How far behind the point a ray pick starts, and the ray's radius, metres
+#: (0.01 mm: ``holes.pick_face`` starts its ray that far off the face).
+RAY_BACK_M = 1e-5
+RAY_RADIUS_M = 1e-5
 
 
 def scan_limit() -> int:
@@ -562,58 +581,88 @@ class PartIndex:
 
     # -- SolidWorks' own pick ------------------------------------------------
 
-    def _trial_pick(self, kind: str, point: Point) -> Any:
-        """The one ``kind`` (``"FACE"``, ``"EDGE"``) SolidWorks picks at ``point``.
+    def _pick(self, kind: str, point: Point, keep: Callable[[Any], bool]) -> Any:
+        """The first ``kind`` (``"FACE"``, ``"EDGE"``) SolidWorks' picks find that ``keep`` takes.
 
         Finding an entity at a point by boxes reads every face's box first: on
         MMPLA_Base_v38 (about 8,800 faces, 2026-12-15) that was most of the
         78-83 s each ``between_faces`` query took, and it is paid again after
-        every rebuild. ``SelectByID2("", kind, x, y, z)`` is one call, but it
-        picks along the view direction through the point
-        (``features._BodyEntityPicker``), so an entity hidden behind another
-        comes back as the one in front: callers keep it only when it passes
-        close enough to the point.
+        every rebuild. A pick is a handful of calls:
 
-        The pick is appended and always taken back (``ISelectionMgr.DeSelect2``),
+        * ``SelectByID2("", kind, x, y, z)`` first. It picks along the view
+          direction through the point (``features._BodyEntityPicker``), so an
+          entity hidden behind another comes back as the one in front: on the
+          probe's plate (2026-12-15) it gave, for points on 20 faces, the top
+          face 2 mm away 9 times and nothing 11 times.
+        * Then ``IModelDocExtension.SelectByRay`` along +-X, +-Y and +-Z, each
+          from :data:`RAY_BACK_M` behind the point, through it, as
+          ``holes.pick_face`` and ``geometry_query`` fire theirs: whatever the
+          view, the entity through the point is the first one each ray meets.
+
+        Each pick is appended and taken back at once (``ISelectionMgr.DeSelect2``),
         so the selection is as it was, as ``features._BodyEntityPicker.pick_edge_at``
-        does.
+        does; ``SelectByRay`` appends whatever its ``Append`` says (pitfall,
+        ``geometry_query.pick_search``). A pick that selects anything but
+        one entity is not used.
 
         Returns:
-            Any: The entity; None when the pick selected nothing, or more
-            than one thing, or the selection can't be read.
+            Any: The first entity ``keep`` takes; None when no pick gave one,
+            or the selection can't be read.
 
         Raises:
-            RuntimeError: The trial pick could not be taken back.
+            RuntimeError: A pick could not be taken back.
         """
         from .features import _null_callout
 
         limits.check(f"picking {kind.lower()}s")
-        adapter, model = self._adapter, self.model
+        model = self.model
         manager = self._selection_manager()
         before = None if manager is None else self._selected_count(manager)
         if before is None:
             return None
-        self.counts[f"{kind.lower()}_picks"] += 1
-        picked = _attempt(
-            adapter,
+        sel_type = SEL_TYPES[kind]
+        tries: list[Callable[[], Any]] = [
             lambda: model.Extension.SelectByID2(
                 "", kind, *point, True, 0, _null_callout(), 0
-            ),
-            False,
-        )
+            )
+        ]
+        for d in RAY_DIRECTIONS:
+            start = [c - RAY_BACK_M * u for c, u in zip(point, d, strict=True)]
+            tries.append(
+                lambda s=start, d=d: model.Extension.SelectByRay(
+                    *s, *d, RAY_RADIUS_M, sel_type, True, 0, 0
+                )
+            )
+        for attempt in tries:
+            self.counts[f"{kind.lower()}_picks"] += 1
+            entity = self._one_pick(manager, before, attempt)
+            if entity is not None and keep(entity):
+                return entity
+        return None
+
+    def _one_pick(self, manager: Any, before: int, attempt: Callable[[], Any]) -> Any:
+        """Run one pick: the one entity it selected, taken back at once; else None."""
+        picked = _attempt(self._adapter, attempt, False)
         after = self._selected_count(manager) if picked else before
         if after is None or after <= before:
             return None
         entity = None
         if after == before + 1:
-            entity = _attempt(adapter, lambda: manager.GetSelectedObject6(after, -1))
+            entity = _attempt(
+                self._adapter, lambda: manager.GetSelectedObject6(after, -1)
+            )
         self._take_back(manager, before, after)
         return entity
 
-    def pick_edge(self, point_mm: list[float], within_m: float) -> Any:
-        """The edge SolidWorks picks at ``point_mm``, when it passes within ``within_m``.
+    def _near(self, entity: Any, point: Point, within_m: float) -> bool:
+        """Whether ``entity`` passes within ``within_m`` of ``point`` (``GetClosestPointOn``)."""
+        measured = self.distance(entity, point)
+        return measured is not None and measured <= within_m
 
-        :meth:`_trial_pick`, kept when the edge's closest point
+    def pick_edge(self, point_mm: list[float], within_m: float) -> Any:
+        """The edge SolidWorks' picks find at ``point_mm``, within ``within_m`` of it.
+
+        :meth:`_pick`, keeping the first edge whose closest point
         (``GetClosestPointOn``) is that near.
 
         Returns:
@@ -621,14 +670,11 @@ class PartIndex:
             known), or None.
 
         Raises:
-            RuntimeError: The trial pick could not be taken back.
+            RuntimeError: A pick could not be taken back.
         """
         point = _metres(point_mm)
-        edge = self._trial_pick("EDGE", point)
+        edge = self._pick("EDGE", point, lambda e: self._near(e, point, within_m))
         if edge is None:
-            return None
-        measured = self.distance(edge, point)
-        if measured is None or measured > within_m:
             return None
         self.counts["edges_picked"] += 1
         return self.canonical(edge)
@@ -636,26 +682,27 @@ class PartIndex:
     def pick_face(
         self, point_mm: list[float], bodies: list[IndexedBody] | None = None
     ) -> IndexedFace | None:
-        """The face SolidWorks picks at ``point_mm``, when it passes through the point.
+        """The face SolidWorks' picks find through ``point_mm``.
 
-        :meth:`_trial_pick`, kept only when the face passes within 0.01 mm of
-        the point (``GetClosestPointOn``) and lies on one of ``bodies`` (the
-        part's solid bodies by default). A point on the edge between two
-        faces may give either face.
+        :meth:`_pick`, keeping the first face that lies on one of ``bodies``
+        (the part's solid bodies by default) and passes within 0.01 mm of the
+        point (``GetClosestPointOn``). A point on the edge between two faces
+        may give either face.
 
         Returns:
             IndexedFace | None: The face, the same object for the same face;
-            None when the pick found none through the point.
+            None when no pick found one through the point.
 
         Raises:
-            RuntimeError: The trial pick could not be taken back.
+            RuntimeError: A pick could not be taken back.
         """
         point = _metres(point_mm)
-        face = self._trial_pick("FACE", point)
-        if face is None or not self._on_bodies(face, bodies):
-            return None
-        measured = self.distance(face, point)
-        if measured is None or measured > ON_FACE_M:
+        face = self._pick(
+            "FACE",
+            point,
+            lambda f: self._on_bodies(f, bodies) and self._near(f, point, ON_FACE_M),
+        )
+        if face is None:
             return None
         self.counts["faces_picked"] += 1
         for kept in self._picked:

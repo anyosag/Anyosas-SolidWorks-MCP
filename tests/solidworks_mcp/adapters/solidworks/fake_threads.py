@@ -292,6 +292,9 @@ class FakeExtension:
         self.deletes: list[int] = []
 
     def SelectByRay(self, *args: Any) -> bool:  # noqa: N802 - COM name
+        """A face ray (``swSelFACES``, the hole's pick) selects ``ray_hits`` faces."""
+        if args[7] != 2:  # an edge's ray (threads' pick) meets nothing here
+            return False
         self.rays.append(args)
         self.part.selected = ["face"] * self.part.ray_hits
         return self.part.ray_hits > 0

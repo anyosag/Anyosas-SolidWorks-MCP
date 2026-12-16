@@ -49,22 +49,43 @@ class _Selection(fp.SelectionManager):
 
 
 class _Extension(fp.Extension):
-    """``SelectByID2("", kind, ...)`` through a pick function for each kind."""
+    """``SelectByID2`` and ``SelectByRay`` through pick functions.
 
-    def __init__(self, model: fp.Model, pick: Pick) -> None:
+    ``pick``/``edge_pick`` answer ``SelectByID2`` (the view's pick) at the
+    point; ``ray`` answers ``SelectByRay`` for faces at the point the ray
+    starts :data:`ei.RAY_BACK_M` before (edges' rays find nothing).
+    """
+
+    def __init__(self, model: fp.Model, pick: Pick, ray: Pick | None) -> None:
         super().__init__(model._log, model.Extension.edges)
-        self.model, self.pick = model, pick
+        self.model, self.pick, self.ray = model, pick, ray
         self.edge_pick: Pick = lambda _point: None
         self.asked: list[tuple[Any, ...]] = []
+        self.rays: list[tuple[Any, ...]] = []
 
-    def SelectByID2(self, *args: Any) -> bool:  # noqa: N802
-        self.count("SelectByID2")
-        self.asked.append(args)
-        found = (self.edge_pick if args[1] == "EDGE" else self.pick)(args[2:5])
+    def _select(self, found: Any) -> bool:
         if found is None:
             return False
         self.model.SelectionManager.items.append(found)
         return True
+
+    def SelectByID2(self, *args: Any) -> bool:  # noqa: N802
+        self.count("SelectByID2")
+        self.asked.append(args)
+        return self._select(
+            (self.edge_pick if args[1] == "EDGE" else self.pick)(args[2:5])
+        )
+
+    def SelectByRay(self, *args: Any) -> bool:  # noqa: N802
+        self.count("SelectByRay")
+        self.rays.append(args)
+        if args[7] != ei.SEL_TYPES["FACE"] or self.ray is None:
+            return False
+        start, direction = args[0:3], args[3:6]
+        point = tuple(
+            s + ei.RAY_BACK_M * d for s, d in zip(start, direction, strict=True)
+        )
+        return self._select(self.ray(point))
 
 
 def _faces(model: fp.Model) -> list[fp.Face]:
@@ -96,11 +117,16 @@ def from_above(model: fp.Model) -> Pick:
 
 
 def _plate(
-    pick: Callable[[fp.Model], Pick], held: list[Any] | None = None
+    pick: Callable[[fp.Model], Pick],
+    held: list[Any] | None = None,
+    ray: Callable[[fp.Model], Pick] | None = None,
 ) -> tuple[fp.Model, fp.Log]:
+    """The pocket plate with a selection list, ``pick`` for the view and ``ray``."""
     model, log = fp.pocket_plate()
     model.SelectionManager = _Selection(log, held or [])
-    model.Extension = _Extension(model, pick(model))
+    model.Extension = _Extension(
+        model, pick(model), None if ray is None else ray(model)
+    )
     return model, log
 
 
@@ -113,6 +139,7 @@ def test_a_point_on_a_face_takes_one_pick_and_no_face_box() -> None:
 
     assert face.handle is top
     assert log.calls["GetBox"] == 0 and log.calls["SelectByID2"] == 1
+    assert log.calls["SelectByRay"] == 0
     assert (index.counts["face_picks"], index.counts["faces_picked"]) == (1, 1)
     name, kind, *_xyz, append, mark, _callout, option = model.Extension.asked[0]
     assert (name, kind, append, mark, option) == ("", "FACE", True, 0, 0)
@@ -152,17 +179,55 @@ def test_between_faces_reads_no_face_box_when_both_picks_hold() -> None:
     assert log.calls["GetBox"] == 0
 
 
-def test_a_pick_through_the_view_is_taken_back_and_the_boxes_find_the_face() -> None:
+def test_a_ray_finds_the_face_the_view_hides() -> None:
+    model, log = _plate(from_above, ["held"], ray=through)
+    index = ei.PartIndex(_Adapter(model), model, 7)
+    floor = fp.pocket_faces(model, 2, 2)[4]
+    point = fp.point_on(floor)
+
+    face = index.face_at(point)
+
+    # From above the plate's top face hides the pocket's floor (3 mm away);
+    # the first ray, along +X from just behind the point, meets the floor.
+    assert face.handle is floor and log.calls["GetBox"] == 0
+    assert (index.counts["face_picks"], index.counts["faces_picked"]) == (2, 1)
+    assert model.SelectionManager.items == ["held"]
+    start = [c / 1000.0 for c in point]
+    start[0] -= ei.RAY_BACK_M
+    *ray_start, dx, dy, dz, radius, kind, append, mark, option = model.Extension.rays[0]
+    assert ray_start == pytest.approx(start, abs=1e-12)
+    assert (dx, dy, dz, radius) == (1.0, 0.0, 0.0, ei.RAY_RADIUS_M)
+    assert (kind, append, mark, option) == (ei.SEL_TYPES["FACE"], True, 0, 0)
+
+
+def test_each_axis_is_tried_until_a_ray_meets_the_face() -> None:
+    model, _log = _plate(from_above, ray=through)
+    floor = fp.pocket_faces(model, 2, 2)[4]
+    fired: list[Any] = []
+
+    def ray(point: tuple[float, float, float]) -> Any:
+        fired.append(point)
+        return None if len(fired) <= 3 else through(model)(point)  # +X, -X, +Y miss
+
+    model.Extension.ray = ray
+    index = ei.PartIndex(_Adapter(model), model, 7)
+
+    assert index.face_at(fp.point_on(floor)).handle is floor
+    assert [args[3:6] for args in model.Extension.rays] == list(ei.RAY_DIRECTIONS[:4])
+    assert index.counts["face_picks"] == 5
+
+
+def test_a_pick_through_the_view_with_no_ray_hit_leaves_it_to_the_boxes() -> None:
     model, log = _plate(from_above, ["held"])
     index = ei.PartIndex(_Adapter(model), model, 7)
     floor = fp.pocket_faces(model, 2, 2)[4]
 
     face = index.face_at(fp.point_on(floor))
 
-    # From above the plate's top face hides the pocket's floor: 3 mm away.
     assert face.handle is floor
     assert model.SelectionManager.items == ["held"]
-    assert (index.counts["face_picks"], index.counts["faces_picked"]) == (1, 0)
+    # The view's pick and six rays, none kept.
+    assert (index.counts["face_picks"], index.counts["faces_picked"]) == (7, 0)
     assert log.calls["GetBox"] > 0
 
 
@@ -183,7 +248,7 @@ def test_a_face_on_another_body_is_not_kept_for_a_body_rule() -> None:
 
     with pytest.raises(LookupError, match="No face found at point"):
         index.face_at(fp.point_on(block_top), [plate])
-    assert index.counts["face_picks"] == 1 and index.counts["faces_picked"] == 0
+    assert index.counts["face_picks"] == 7 and index.counts["faces_picked"] == 0
 
 
 def test_a_pick_that_cannot_be_taken_back_is_an_error() -> None:
@@ -245,7 +310,9 @@ def test_an_edge_is_kept_only_as_near_as_asked() -> None:
     off = [middle[0], middle[1] + 0.5, middle[2]]  # half a millimetre away
     assert index.pick_edge(off, 1e-5) is None
     assert index.pick_edge(off, 1e-3) is rim
-    assert (index.counts["edge_picks"], index.counts["edges_picked"]) == (3, 2)
+    # The miss tried the view's pick and six rays (an edge's rays find nothing here).
+    assert (index.counts["edge_picks"], index.counts["edges_picked"]) == (9, 2)
+    assert {args[7] for args in model.Extension.rays} == {ei.SEL_TYPES["EDGE"]}
     assert model.SelectionManager.items == []
     assert {args[1] for args in model.Extension.asked} == {"EDGE"}
 
