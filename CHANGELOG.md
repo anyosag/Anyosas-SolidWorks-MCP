@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it stands, so the file ends as it would without skipping. Saves of
   MMPLA_Base_v38 took 1.3 to 2.7 s each (2026-12-15). Nothing saves on its
   own anywhere in the server: those were the workflow's own save steps.
+  Live (2026-12-15): of three saves around two cuts, the first two were
+  skipped and the last one saved the file.
 - **A signal for the user's Stage Manager while a tool drives SolidWorks.**
   Each outermost SolidWorks operation holds the named event
   `Local\StageManager.Automation.<SolidWorks process id>` (a manual-reset
@@ -297,7 +299,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuild and a save ran over 10 minutes. They now rebuild only what the new
   feature left out of date (`EditRebuild3`), as `get_mass_properties` and
   the body tools do, and still name a feature that fails in
-  `failing_features`; `rebuild_model` stays a full rebuild. Not yet timed.
+  `failing_features`; `rebuild_model` stays a full rebuild. Live
+  (2026-12-15): `test_live_sw_hole_wizard.py`'s hole and thread volumes
+  still match (17 of 18; the one refusal test that fails asks for faces at
+  points in the air over its countersink), and MMPLA's four M5 threads took
+  9.2-10.0 s each on a copy of MMPLA_Base_v39 rolled back above them,
+  against 60-73 s in its session (`tests/scripts/probe_mmpla_speed.py`).
 - **`create_thread` finds its edge with SolidWorks' own picks.** Finding the
   circular edge at `edge_point` read every face's box, again for each
   thread, since each thread changes the part (tens of seconds a thread on
@@ -305,7 +312,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first, as `between_faces` does, and keeps the edge when it is circular and
   within 0.01 mm, on a part with one solid body, more than 0.02 mm from the
   edge's ends. Anywhere else it searches by boxes as before, which still
-  names every circular edge that close. Not yet timed for threads.
+  names every circular edge that close. Live, the picks found all four of
+  MMPLA's thread edges on the heavy copy.
 - **Workflow summaries keep a read step's answer.** In `execute_workflow`'s
   default `detail: "summary"`, a read step now keeps what it was run for:
   `verify_model`'s checks and bounding box, each `list_*` tool's list,
@@ -314,7 +322,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and centre of mass, and leaves out the six moments of inertia. The MMPLA
   Base session called `verify_model` after each workflow to get volumes the
   summary had dropped (fixed for mass properties on 2026-12-07, not yet
-  merged where it ran).
+  merged where it ran). Live (2026-12-15), a workflow's summary kept the
+  volume, `verify_model`'s checks and box, and both lists.
 - **`delete_feature` no longer lists the whole feature tree twice.** It
   follows the feature's children before deleting and checks each by name
   afterwards, listing the tree only when the count changed by a different
@@ -396,8 +405,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows counts, and the feature's faces decide when the volume can't be read
   (`adapters/solidworks/built_check.py`). The part is read with the summary
   instead of `get_mass_properties`: no rebuild, and inside `execute_workflow`
-  one read per pattern instead of two. The reply adds `faces_made`. Not yet
-  checked live.
+  one read per pattern instead of two. The reply adds `faces_made`. Live
+  (2026-12-15, `tests/scripts/probe_mmpla_speed.py`): on a 27,000 mm³
+  plate a ring of 24 wells 0.5 mm across succeeds (-1.3548 mm³, 46 faces,
+  1.1 s) and a mirror of one well (-0.0589 mm³); a ring about an axis
+  500 mm away and a mirror about a plane 400 mm away are refused, naming
+  SolidWorks' error flag. `add_fillet`'s change wasn't checked live.
 - **`execute_workflow`'s summary keeps measurements.** It kept a step's
   scalars and those of each object one level down, so a
   `get_mass_properties` step came back with only
