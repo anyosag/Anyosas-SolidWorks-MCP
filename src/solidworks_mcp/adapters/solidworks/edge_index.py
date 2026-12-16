@@ -562,25 +562,86 @@ class PartIndex:
 
     # -- SolidWorks' own pick ------------------------------------------------
 
+    def _trial_pick(self, kind: str, point: Point) -> Any:
+        """The one ``kind`` (``"FACE"``, ``"EDGE"``) SolidWorks picks at ``point``.
+
+        Finding an entity at a point by boxes reads every face's box first: on
+        MMPLA_Base_v38 (about 8,800 faces, 2026-12-15) that was most of the
+        78-83 s each ``between_faces`` query took, and it is paid again after
+        every rebuild. ``SelectByID2("", kind, x, y, z)`` is one call, but it
+        picks along the view direction through the point
+        (``features._BodyEntityPicker``), so an entity hidden behind another
+        comes back as the one in front: callers keep it only when it passes
+        close enough to the point.
+
+        The pick is appended and always taken back (``ISelectionMgr.DeSelect2``),
+        so the selection is as it was, as ``features._BodyEntityPicker.pick_edge_at``
+        does.
+
+        Returns:
+            Any: The entity; None when the pick selected nothing, or more
+            than one thing, or the selection can't be read.
+
+        Raises:
+            RuntimeError: The trial pick could not be taken back.
+        """
+        from .features import _null_callout
+
+        limits.check(f"picking {kind.lower()}s")
+        adapter, model = self._adapter, self.model
+        manager = self._selection_manager()
+        before = None if manager is None else self._selected_count(manager)
+        if before is None:
+            return None
+        self.counts[f"{kind.lower()}_picks"] += 1
+        picked = _attempt(
+            adapter,
+            lambda: model.Extension.SelectByID2(
+                "", kind, *point, True, 0, _null_callout(), 0
+            ),
+            False,
+        )
+        after = self._selected_count(manager) if picked else before
+        if after is None or after <= before:
+            return None
+        entity = None
+        if after == before + 1:
+            entity = _attempt(adapter, lambda: manager.GetSelectedObject6(after, -1))
+        self._take_back(manager, before, after)
+        return entity
+
+    def pick_edge(self, point_mm: list[float], within_m: float) -> Any:
+        """The edge SolidWorks picks at ``point_mm``, when it passes within ``within_m``.
+
+        :meth:`_trial_pick`, kept when the edge's closest point
+        (``GetClosestPointOn``) is that near.
+
+        Returns:
+            Any: The edge (this index's handle for it once the identity is
+            known), or None.
+
+        Raises:
+            RuntimeError: The trial pick could not be taken back.
+        """
+        point = _metres(point_mm)
+        edge = self._trial_pick("EDGE", point)
+        if edge is None:
+            return None
+        measured = self.distance(edge, point)
+        if measured is None or measured > within_m:
+            return None
+        self.counts["edges_picked"] += 1
+        return self.canonical(edge)
+
     def pick_face(
         self, point_mm: list[float], bodies: list[IndexedBody] | None = None
     ) -> IndexedFace | None:
         """The face SolidWorks picks at ``point_mm``, when it passes through the point.
 
-        Finding the face by its box (:meth:`face_at`) reads every face's box
-        first: on MMPLA_Base_v38 (about 8,800 faces, 2026-12-15) that was
-        most of the 78-83 s each ``between_faces`` query took, and it is paid
-        again after every rebuild. ``SelectByID2("", "FACE", x, y, z)`` is one
-        call, but it picks along the view direction through the point
-        (``features._BodyEntityPicker``), so a face hidden behind another
-        comes back as the one in front. The face is kept only when it passes
-        within 0.01 mm of the point (``GetClosestPointOn``) and lies on one of
-        ``bodies`` (the part's solid bodies by default). A point on the edge
-        between two faces may give either face.
-
-        The trial pick is always taken back (``ISelectionMgr.DeSelect2``), so
-        the selection is as it was, as ``features._BodyEntityPicker.pick_edge_at``
-        does for an edge.
+        :meth:`_trial_pick`, kept only when the face passes within 0.01 mm of
+        the point (``GetClosestPointOn``) and lies on one of ``bodies`` (the
+        part's solid bodies by default). A point on the edge between two
+        faces may give either face.
 
         Returns:
             IndexedFace | None: The face, the same object for the same face;
@@ -589,30 +650,8 @@ class PartIndex:
         Raises:
             RuntimeError: The trial pick could not be taken back.
         """
-        from .features import _null_callout
-
-        limits.check("picking faces")
-        adapter, model = self._adapter, self.model
-        manager = self._selection_manager()
-        before = None if manager is None else self._selected_count(manager)
-        if before is None:
-            return None
         point = _metres(point_mm)
-        self.counts["face_picks"] += 1
-        picked = _attempt(
-            adapter,
-            lambda: model.Extension.SelectByID2(
-                "", "FACE", *point, True, 0, _null_callout(), 0
-            ),
-            False,
-        )
-        after = self._selected_count(manager) if picked else before
-        if after is None or after <= before:
-            return None
-        face = None
-        if after == before + 1:
-            face = _attempt(adapter, lambda: manager.GetSelectedObject6(after, -1))
-        self._take_back(manager, before, after)
+        face = self._trial_pick("FACE", point)
         if face is None or not self._on_bodies(face, bodies):
             return None
         measured = self.distance(face, point)

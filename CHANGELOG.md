@@ -272,6 +272,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   view that lands on a face in front is not kept, and the boxes find the
   face as before. A point on the edge between two faces may give either
   face. Not yet timed.
+- **`create_thread` and `create_hole_wizard_hole` no longer rebuild the whole
+  part.** Each thread ended with a forced rebuild of every feature
+  (`ForceRebuild3`), and a modeled tapped hole made up to four. On
+  MMPLA_Base_v38 (1,778 filleted wells) a workflow of four threads, a
+  rebuild and a save ran over 10 minutes. They now rebuild only what the new
+  feature left out of date (`EditRebuild3`), as `get_mass_properties` and
+  the body tools do, and still name a feature that fails in
+  `failing_features`; `rebuild_model` stays a full rebuild. Not yet timed.
+- **`create_thread` finds its edge with SolidWorks' own pick.** Finding the
+  circular edge at `edge_point` read every face's box, again for each
+  thread, since each thread changes the part (tens of seconds a thread on
+  MMPLA_Base_v38, estimated from 4.3 ms a box). It now picks at the point
+  first and keeps the edge when it is circular and within 0.01 mm, on a
+  part with one solid body, more than 0.02 mm from the edge's ends. Anywhere
+  else it searches by boxes as before, which still names every circular
+  edge that close. Not yet timed.
 - **`delete_feature` no longer lists the whole feature tree twice.** It
   follows the feature's children before deleting and checks each by name
   afterwards, listing the tree only when the count changed by a different

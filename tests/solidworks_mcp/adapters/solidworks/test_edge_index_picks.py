@@ -1,10 +1,11 @@
-"""Finding the face at a point with SolidWorks' own pick (``PartIndex.pick_face``).
+"""Finding a face or an edge at a point with SolidWorks' own pick.
 
-Finding it by box reads every face's box first: about 78 s for each
-``between_faces`` query on MMPLA_Base_v38 (8,800 faces). ``SelectByID2``
-picks along the view, so the fakes here pick either the face through the
-point or, like a view from +z, the top-most face over it. Every pick is
-taken back, so the selection the user had is kept.
+``PartIndex.pick_face`` and ``pick_edge``. Finding a face by box reads every
+face's box first: about 78 s for each ``between_faces`` query on
+MMPLA_Base_v38 (8,800 faces). ``SelectByID2`` picks along the view, so the
+fakes here pick either the face through the point or, like a view from +z,
+the top-most face over it. Every pick is taken back, so the selection the
+user had is kept.
 """
 
 from __future__ import annotations
@@ -48,20 +49,21 @@ class _Selection(fp.SelectionManager):
 
 
 class _Extension(fp.Extension):
-    """``SelectByID2("", "FACE", ...)`` through a pick function."""
+    """``SelectByID2("", kind, ...)`` through a pick function for each kind."""
 
     def __init__(self, model: fp.Model, pick: Pick) -> None:
         super().__init__(model._log, model.Extension.edges)
         self.model, self.pick = model, pick
+        self.edge_pick: Pick = lambda _point: None
         self.asked: list[tuple[Any, ...]] = []
 
     def SelectByID2(self, *args: Any) -> bool:  # noqa: N802
         self.count("SelectByID2")
         self.asked.append(args)
-        face = self.pick(args[2:5])
-        if face is None:
+        found = (self.edge_pick if args[1] == "EDGE" else self.pick)(args[2:5])
+        if found is None:
             return False
-        self.model.SelectionManager.items.append(face)
+        self.model.SelectionManager.items.append(found)
         return True
 
 
@@ -230,6 +232,30 @@ def test_one_face_found_by_its_pick_and_by_its_box_is_refused() -> None:
         er.EdgeRuleSelector(_Adapter(model)).candidates(
             {"between_faces": [[x, y, 10.0], [x + 1, y, 10.0]]}
         )
+
+
+def test_an_edge_is_kept_only_as_near_as_asked() -> None:
+    model, _log = _plate(through)
+    rim = fp.pocket_faces(model, 1, 1)[0].edges[0]
+    model.Extension.edge_pick = lambda _point: rim
+    index = ei.PartIndex(_Adapter(model), model, 7)
+    middle = [(a + b) / 2 / fp.MM for a, b in zip(rim.a, rim.b, strict=True)]
+
+    assert index.pick_edge(middle, 1e-5) is rim
+    off = [middle[0], middle[1] + 0.5, middle[2]]  # half a millimetre away
+    assert index.pick_edge(off, 1e-5) is None
+    assert index.pick_edge(off, 1e-3) is rim
+    assert (index.counts["edge_picks"], index.counts["edges_picked"]) == (3, 2)
+    assert model.SelectionManager.items == []
+    assert {args[1] for args in model.Extension.asked} == {"EDGE"}
+
+
+def test_an_edge_pick_that_finds_nothing_is_none() -> None:
+    model, _log = _plate(through)
+    index = ei.PartIndex(_Adapter(model), model, 7)
+
+    assert index.pick_edge([1.0, 1.0, 10.0], 1e-5) is None
+    assert index.counts["edges_picked"] == 0
 
 
 def test_picking_stops_when_the_client_has_gone() -> None:
