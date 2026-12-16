@@ -256,6 +256,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Blender rendering alongside. `select_face_edges`, `get_selected_entities`
   and `query_geometry` read through the same paths. Not yet timed end to
   end.
+- **`select_edges`' `convexity` rule reads through `IDispatch.Invoke` too.**
+  Each edge's two faces came back wrapped, about two round trips each, with
+  a name flagged on the edge and another on the face: about 13 round trips
+  an edge between a flat face and a curved one, counted from the code,
+  against 6 or 7 now. On MMPLA_Base_v38 (2026-12-15) one query read the
+  convexity of 1,778 well rims, in a call that took 273 s. Not yet timed.
+- **`between_faces` and `face_point` try SolidWorks' own pick first.**
+  Finding the face at a point read every face's box first, and again after
+  every rebuild: on MMPLA_Base_v38 (about 8,800 faces) each `between_faces`
+  query took 78-83 s, nearly all of it boxes. `select_edges` now picks at the
+  point (`SelectByID2`, a handful of calls) and keeps the face when it passes
+  within 0.01 mm of the point and lies on the query's bodies. The trial pick
+  is always taken back, so the selection is as it was. A pick through the
+  view that lands on a face in front is not kept, and the boxes find the
+  face as before. A point on the edge between two faces may give either
+  face. Not yet timed.
 - **`delete_feature` no longer lists the whole feature tree twice.** It
   follows the feature's children before deleting and checks each by name
   afterwards, listing the tree only when the count changed by a different

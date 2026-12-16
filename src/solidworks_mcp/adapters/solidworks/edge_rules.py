@@ -26,6 +26,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
+from .. import sw_type_info
 from .com_utils import attempt as _attempt
 from .edge_convexity import CONVEXITIES, ConvexityReader
 from .edge_index import (
@@ -728,7 +729,7 @@ class EdgeRuleSelector:
         self._adapter = adapter
         self._faces = FaceEdgeSelector(adapter)
         self.index = index if index is not None else index_for(adapter)
-        self._convexity = ConvexityReader(adapter, self.index.flag_once)
+        self._convexity = ConvexityReader(adapter)
         self._scan_limit = scan_limit
         # (feature, body) -> its faces: rules with other boxes share one read.
         self._feature_reads: dict[tuple[str, str | None], list[IndexedFace]] = {}
@@ -913,7 +914,9 @@ class EdgeRuleSelector:
         """The edges both faces through ``points`` bound."""
         first = self.index.face_at(points[0], bodies)
         second = self.index.face_at(points[1], bodies)
-        if first is second:
+        # One found by SolidWorks' pick and the other by its box are two
+        # IndexedFace objects for one face.
+        if first is second or sw_type_info.same_com_object(first.handle, second.handle):
             raise LookupError(
                 f"Both points of between_faces are on one face (at {list(points[0])} "
                 "mm); give a point on each of the two faces."
