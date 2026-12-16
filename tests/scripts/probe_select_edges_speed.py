@@ -98,6 +98,26 @@ edges: ``Select4`` 4.2 / 23.5 s, through ``Invoke`` 2.8 / 17.9 s,
 69.6 s for the plate's 260 rims and 421 s for the slab's 946 edges: 1,906
 edges described (189 s), 8 face lists read (112 s), 5,229 face boxes (48 s),
 15,876 ``flag_members`` calls (92 s, within those).
+
+Results, 2026-12-15, with ``raw_dispatch``, the convexity reads through
+``Invoke`` and the ray picks (``tests/.generated/select_speed_probe/20261215-*``):
+
+* The tool: the plate's 260 rims 19.8 s (was 69.6); the TubeRack_v9 slab's
+  946 edges 113 s (was 421): 1,906 described at 39 ms (75 s), face boxes at
+  3.9 ms, ``MultiSelect2`` 2.8 s against 18.3 s one by one. On copies of
+  MMPLA_Base_v39: its 1,778 well rims (rolled back before
+  ``Well_Rim_Rounds_R0p1``) 120.6 s, against 273 s in the MMPLA session on
+  the old code; its ear ``between_faces`` query (before
+  ``Ear_Top_Rim_Fillets_R0p5``) 2.7 s, against about 80-90 s.
+* Picks at points on 20 faces of each part: ``SelectByID2`` alone kept none
+  on the plate (the face in front, 2 mm away, or nothing); with the rays
+  every point found the face the boxes find, in 0.10-0.14 s a point against
+  1.2 s, 16.9 s and 15.3-22.3 s for the boxes.
+* ``IFeature.GetBox`` held the faces of every feature with faces on all
+  three parts (33, 24 and 29 of them), at 5 ms a feature. The faces the
+  features own matched the bodies' on TubeRack_v9 (4,283) and MMPLA's wells
+  state (3,854), but came to 5,640 against 5,636 in its ears state: some
+  faces are owned twice, so a count can't prove the features cover the body.
 """
 
 from __future__ import annotations

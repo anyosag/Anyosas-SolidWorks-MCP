@@ -261,24 +261,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which names any that refuse. Piece by piece, an edge is described in
   44.7 ms (was 102.5) and a face box read in 4.3 ms (8.9), measured with
   Blender rendering alongside. `select_face_edges`, `get_selected_entities`
-  and `query_geometry` read through the same paths. Not yet timed end to
-  end.
+  and `query_geometry` read through the same paths. Timed end to end on
+  2026-12-15 (`tests/scripts/probe_select_edges_speed.py`): the same
+  TubeRack_v9 query took 113 s (was 421 s), the probe plate's 260 rims
+  19.8 s (69.6 s), and `MultiSelect2` 2.8 s against 18.3 s one by one.
 - **`select_edges`' `convexity` rule reads through `IDispatch.Invoke` too.**
   Each edge's two faces came back wrapped, about two round trips each, with
   a name flagged on the edge and another on the face: about 13 round trips
   an edge between a flat face and a curved one, counted from the code,
-  against 6 or 7 now. On MMPLA_Base_v38 (2026-12-15) one query read the
-  convexity of 1,778 well rims, in a call that took 273 s. Not yet timed.
-- **`between_faces` and `face_point` try SolidWorks' own pick first.**
-  Finding the face at a point read every face's box first, and again after
-  every rebuild: on MMPLA_Base_v38 (about 8,800 faces) each `between_faces`
-  query took 78-83 s, nearly all of it boxes. `select_edges` now picks at the
-  point (`SelectByID2`, a handful of calls) and keeps the face when it passes
-  within 0.01 mm of the point and lies on the query's bodies. The trial pick
-  is always taken back, so the selection is as it was. A pick through the
-  view that lands on a face in front is not kept, and the boxes find the
-  face as before. A point on the edge between two faces may give either
-  face. Not yet timed.
+  against 6 or 7 now. MMPLA's query for its 1,778 well rims took 273 s in
+  its session (MMPLA_Base_v38, 2026-12-15, old code). On a copy of
+  MMPLA_Base_v39 rolled back to the same point it took 120.6 s, about 49 s
+  of it convexity (27 ms an edge), 43 s describing edges and 15 s face
+  boxes.
+- **`between_faces` and `face_point` find the face with SolidWorks' own
+  picks.** Finding the face at a point read every face's box first, and
+  again after every rebuild: on MMPLA_Base_v38 (about 8,800 faces) each
+  `between_faces` query took 78-83 s, nearly all of it boxes. `select_edges`
+  now picks at the point: `SelectByID2`, then, since that picks along the
+  view (live it gave the face in front or nothing), `SelectByRay` along
+  +-X, +-Y and +-Z from 0.01 mm behind the point, as `holes.pick_face` does.
+  A face is kept when it passes within 0.01 mm of the point and lies on the
+  query's bodies, and every pick is taken back at once, so the selection is
+  as it was; when no pick holds, the boxes find the face as before. A point
+  on the edge between two faces may give either face. Live (2026-12-15), at
+  points on 20 faces of each test part, every pick found the face the boxes
+  find, in 0.10-0.14 s a point against 1.2 s (the probe's plate), 16.9 s
+  (TubeRack_v9, 4,283 faces) and 15.3-22.3 s (MMPLA_Base_v39) for the boxes.
+  MMPLA's ear `between_faces` query took 2.7 s on a copy of MMPLA_Base_v39
+  (about 80-90 s in its session).
 - **`create_thread` and `create_hole_wizard_hole` no longer rebuild the whole
   part.** Each thread ended with a forced rebuild of every feature
   (`ForceRebuild3`), and a modeled tapped hole made up to four. On
@@ -287,14 +298,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   feature left out of date (`EditRebuild3`), as `get_mass_properties` and
   the body tools do, and still name a feature that fails in
   `failing_features`; `rebuild_model` stays a full rebuild. Not yet timed.
-- **`create_thread` finds its edge with SolidWorks' own pick.** Finding the
+- **`create_thread` finds its edge with SolidWorks' own picks.** Finding the
   circular edge at `edge_point` read every face's box, again for each
   thread, since each thread changes the part (tens of seconds a thread on
   MMPLA_Base_v38, estimated from 4.3 ms a box). It now picks at the point
-  first and keeps the edge when it is circular and within 0.01 mm, on a
-  part with one solid body, more than 0.02 mm from the edge's ends. Anywhere
-  else it searches by boxes as before, which still names every circular
-  edge that close. Not yet timed.
+  first, as `between_faces` does, and keeps the edge when it is circular and
+  within 0.01 mm, on a part with one solid body, more than 0.02 mm from the
+  edge's ends. Anywhere else it searches by boxes as before, which still
+  names every circular edge that close. Not yet timed for threads.
 - **Workflow summaries keep a read step's answer.** In `execute_workflow`'s
   default `detail: "summary"`, a read step now keeps what it was run for:
   `verify_model`'s checks and bounding box, each `list_*` tool's list,
