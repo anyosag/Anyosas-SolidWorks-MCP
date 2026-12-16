@@ -360,6 +360,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A circular pattern or mirror of a small feature on a big part succeeds.**
+  Both took a volume change under 0.01 % of the part (0.1 % for a mirror)
+  for "nothing", so rings of 0.5 mm wells on MMPLA_Base_v38 (about
+  27,000 mm³, 2026-12-15) failed though SolidWorks built them, and stopped
+  their workflow; `add_fillet` had the same trap at 1e-7. Now SolidWorks'
+  error code on the new feature fails it, any change the geometry summary
+  shows counts, and the feature's faces decide when the volume can't be read
+  (`adapters/solidworks/built_check.py`). The part is read with the summary
+  instead of `get_mass_properties`: no rebuild, and inside `execute_workflow`
+  one read per pattern instead of two. The reply adds `faces_made`. Not yet
+  checked live.
 - **`execute_workflow`'s summary keeps measurements.** It kept a step's
   scalars and those of each object one level down, so a
   `get_mass_properties` step came back with only
