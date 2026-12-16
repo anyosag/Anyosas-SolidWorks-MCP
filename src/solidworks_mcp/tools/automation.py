@@ -462,15 +462,14 @@ class WorkflowInput(CompatInput):
             "Skip a save step when a later step saves the same document again. "
             "A step that saves in place (save_file, save_part or save_assembly "
             "without file_path) is skipped, with status 'skipped', when a later "
-            "step makes the same save (the same document and "
-            "overwrite_modified_references) and no step between them names a "
-            "different document, saves to a new path, opens, creates, "
-            "activates, closes, inserts, moves or copies documents, makes a "
-            "drawing or drawing view, exports an assembly's parts, uses Save "
-            "Bodies, or takes no `document` (a macro, for one). The last save "
-            "runs where it stands, so the file ends as it would without "
-            "skipping; if the workflow stops before that save, the skipped "
-            "saves were not made (the error's `data.skipped_saves`)"
+            "step makes the same save (same document and "
+            "overwrite_modified_references) and no step between them names "
+            "another document, saves to a new path, opens, creates, activates, "
+            "closes, inserts, moves or copies documents, makes drawings, "
+            "exports an assembly's parts, uses Save Bodies, or takes no "
+            "`document` (a macro). The last save runs where it stands, so the "
+            "file ends as it would without skipping; if the workflow stops "
+            "before it, the skipped saves were not made (`data.skipped_saves`)"
         ),
     )
     detail: Literal["summary", "full"] = Field(

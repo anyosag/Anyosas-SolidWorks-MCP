@@ -4952,8 +4952,8 @@ async def register_modeling_tools(
         Use it for symmetric parts: model one half, then mirror. Body mirroring (the
         default) is what works for lofts and sweeps; to mirror a cut, name the cut and
         set `mirror_bodies` off. Features a listed pattern already repeats are left
-        out (`left_out`). It fails when the mirror changed nothing or failed to
-        rebuild. Needs: an open part with the named bodies or features.
+        out (`left_out`). It fails when it changed nothing or failed to rebuild.
+        Needs: an open part with the named bodies or features.
         Changes: adds a Mirror feature. Returns: `mirror` with `name`, `mirrored`,
         `mirror_plane`, `merge`, `mirror_bodies`, `faces_made`, and `volume_before`,
         `volume_after` and `volume_change` (mm³, negative for a cut).
@@ -4995,9 +4995,8 @@ async def register_modeling_tools(
         that many degrees (360 by default), or `step_angle` for the degrees between
         neighbours, e.g. 3 instances 60 degrees apart; `reverse_direction` turns the
         other way. Features a listed pattern already repeats are left out
-        (`left_out`). It fails when the pattern changed nothing (no instance landed
-        on the part) or failed to rebuild. Needs: an open part with the named features
-        and axis. Changes: adds a circular pattern feature. Returns: `pattern` with
+        (`left_out`). It fails when no instance landed on the part or it failed to
+        rebuild. Needs: an open part with the named features and axis. Changes: adds a circular pattern feature. Returns: `pattern` with
         `name`, `patterned`, `axis`, `count`, `step_angle`, `total_angle`,
         `reverse_direction`, `faces_made`, and `volume_before`, `volume_after` and
         `volume_change` (mm³, negative for cuts).
