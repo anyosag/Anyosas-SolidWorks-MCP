@@ -20,6 +20,7 @@ from ..base import (
     SweepParameters,
 )
 from . import (
+    built_check,
     cut_check,
     cut_side,
     edge_feature_check,
@@ -101,8 +102,11 @@ class SolidWorksFeaturesMixin:
         ``IModelDoc2.FeatureFillet3`` can report success without building
         anything, so besides the feature-count check inside
         :func:`_add_fillet_impl` the volume is compared before and after,
-        here in the async layer for the same reason as ``mirror_feature``.
-        An unreadable volume is not treated as failure.
+        here in the async layer. Only a volume the summary shows unchanged
+        is failure (:func:`built_check.volume_unchanged`): a share of the
+        part's volume (it was 1e-7) would fail a 0.3 mm fillet along a 5 mm
+        edge of a 1,000,000 mm³ part, which removes 0.097 mm³. An unreadable
+        volume is not treated as failure.
 
         The volume is read with ``get_model_geometry_summary``, which doesn't
         rebuild: ``get_mass_properties`` starts with ``ForceRebuild3``, and a
@@ -146,7 +150,7 @@ class SolidWorksFeaturesMixin:
         volume_after = _summary_volume(after)
         if volume_after is None:
             return result
-        if abs(volume_after - volume_before) <= 1e-7 * max(volume_before, 1.0):
+        if built_check.volume_unchanged(volume_before, volume_after):
             return AdapterResult(
                 status=AdapterResultStatus.ERROR,
                 error=(
@@ -422,16 +426,23 @@ class SolidWorksFeaturesMixin:
         """Pattern features around an axis.
 
         ``FeatureCircularPattern5`` returns a Feature object whether or not it
-        produced anything, so the model volume is measured before and after
-        here - in the async layer, using ``get_mass_properties``, which is the
-        read path that works. Reading volume inline inside the COM closure
-        returns ``None`` while a selection is active.
+        produced anything, so :func:`built_check.refusal` decides: SolidWorks'
+        error code on the new pattern, then any change in the part's volume,
+        then (the volume unread) the pattern's faces. The change is no longer
+        weighed against the part: no change beyond 0.01 % of its volume was
+        "nothing", and a correct ring of 0.5 mm wells on a 27,000 mm³ part
+        changed it by less (MMPLA_Base_v38, 2026-12-15).
 
-        Note that instances landing off the parent body are silently dropped
-        by SolidWorks, so the volume changes by less than ``count - 1`` times
-        the seed. That is correct behaviour, not a failure - only *no* change
-        at all means the pattern did nothing. A pattern of a cut lowers the
-        volume, a pattern of a boss raises it; both count.
+        Instances landing off the parent body are silently dropped by
+        SolidWorks, so the volume changes by less than ``count - 1`` times
+        the seed. That is correct behaviour, not a failure - only no change
+        at all means the pattern did nothing.
+
+        The volume is read with the summary read, which neither rebuilds nor
+        clears the selection, not ``get_mass_properties`` (a rebuild and the
+        whole model's mass properties, twice a call). Inside
+        ``execute_workflow`` the read before is the last feature's read
+        after (``summary_reuse``), and this read after the next one's before.
 
         Args:
             features: Names of the features to pattern.
@@ -446,9 +457,10 @@ class SolidWorksFeaturesMixin:
             reverse_direction: Pattern the other way round the axis.
 
         Returns:
-            AdapterResult[dict[str, Any]]: What was patterned and the volume
-            before, after and its change. ``ERROR`` when nothing could be
-            selected or the volume did not change.
+            AdapterResult[dict[str, Any]]: What was patterned, ``faces_made``
+            (and ``rebuild_issue`` for a warning), and the volume before,
+            after and its change (None when unread). ``ERROR`` when nothing
+            could be selected or the pattern built nothing.
         """
         adapter = self._adapter(self)
         if not adapter.currentModel:
@@ -456,42 +468,26 @@ class SolidWorksFeaturesMixin:
                 status=AdapterResultStatus.ERROR, error="No active model"
             )
 
-        before = await self.get_mass_properties()
-        volume_before = (
-            before.data.volume if before.is_success and before.data else None
-        )
-
+        before = await _summary_keeping_selection(self, before_feature=True)
         result = _pattern_circular_impl(
             self, features, axis, count, angle, equal_spacing, reverse_direction
         )
         if not result.is_success:
             return result
-
-        after = await self.get_mass_properties()
-        volume_after = after.data.volume if after.is_success and after.data else None
-
-        if volume_before is None or volume_after is None:
-            return AdapterResult(
-                status=AdapterResultStatus.ERROR,
-                error=(
-                    "The pattern call returned a feature but the volume could "
-                    "not be read before and after, so whether any instances "
-                    "were created is unknown."
-                ),
-            )
-        if abs(volume_after - volume_before) <= volume_before * 0.0001:
-            return AdapterResult(
-                status=AdapterResultStatus.ERROR,
-                error=(
-                    f"The circular pattern produced no geometry (volume "
-                    f"{volume_before:.1f} -> {volume_after:.1f} mm3). "
-                    f"SolidWorks returned a feature but patterned nothing. "
+        return await _checked_build(
+            self,
+            result,
+            before,
+            built_check.Wording(
+                what="circular pattern",
+                nothing="The circular pattern produced no geometry",
+                advice=(
                     f"Check that '{axis}' is a real axis in the tree and that "
-                    f"the instances land on the parent body."
+                    "the instances land on the parent body."
                 ),
-            )
-
-        return _with_volume_change(result, volume_before, volume_after)
+                unknown="whether any instances were created",
+            ),
+        )
 
     async def pattern_linear(
         self,
@@ -508,9 +504,10 @@ class SolidWorksFeaturesMixin:
     ) -> AdapterResult[dict[str, Any]]:
         """Repeat features or bodies along one or two directions (``patterns``).
 
-        Unlike :meth:`pattern_circular` it reads no volume: the tool measures
-        the part before and after with the summary read, which keeps the
-        selection and doesn't rebuild.
+        It reads no volume itself: the tool measures the part before and
+        after with the summary read, which keeps the selection and doesn't
+        rebuild, and fails when the change rounds to 0 (no share of the
+        part's volume, which failed small seeds in :meth:`pattern_circular`).
 
         Returns:
             AdapterResult[dict[str, Any]]: See :func:`patterns.pattern_linear`.
@@ -541,13 +538,18 @@ class SolidWorksFeaturesMixin:
         """Mirror solid bodies or features about a plane.
 
         ``InsertMirrorFeature`` returns a Feature object even when it mirrored
-        nothing, so the model's volume is measured before and after and the
-        call is reported as failed if the volume did not change (a mirrored
-        cut lowers it, a mirrored boss or body raises it). That check runs
-        here rather than inside the COM closure because ``get_mass_properties``
-        is the read path known to work - reading ``CreateMassProperty().Volume``
-        inline returns ``None`` when a plane is still in the selection set,
-        which silently disables the check.
+        nothing, so :func:`built_check.refusal` decides, as for
+        :meth:`pattern_circular`: SolidWorks' error code, then any change in
+        the part's volume (a mirrored cut lowers it, a mirrored boss or body
+        raises it), then (the volume unread) the mirror's faces. No change
+        beyond 0.1 % of the part's volume was "nothing", which failed every
+        mirrored feature smaller than that, such as a 0.5 mm well on a
+        27,000 mm³ part.
+
+        The volume is read with the summary read (no rebuild, the selection
+        kept; inside ``execute_workflow`` the read before is the last
+        feature's read after). ``CreateMassProperty().Volume`` read inline
+        would return ``None`` while a plane is selected.
 
         Args:
             features: Names of the bodies (or features) to mirror. For a body
@@ -564,9 +566,10 @@ class SolidWorksFeaturesMixin:
                 a 1819569 mm^3 wing about the Right Plane gave 3636460 mm^3.
 
         Returns:
-            AdapterResult[dict[str, Any]]: What was mirrored, and the volume
-            before, after and its change. ``ERROR`` when nothing was selected,
-            the call failed, or the volume did not change.
+            AdapterResult[dict[str, Any]]: What was mirrored, ``faces_made``
+            (and ``rebuild_issue`` for a warning), and the volume before,
+            after and its change (None when unread). ``ERROR`` when nothing
+            was selected, the call failed, or the mirror built nothing.
         """
         adapter = self._adapter(self)
         if not adapter.currentModel:
@@ -574,65 +577,101 @@ class SolidWorksFeaturesMixin:
                 status=AdapterResultStatus.ERROR, error="No active model"
             )
 
-        before = await self.get_mass_properties()
-        volume_before = (
-            before.data.volume if before.is_success and before.data else None
-        )
-
+        before = await _summary_keeping_selection(self, before_feature=True)
         result = _mirror_feature_impl(
             self, features, mirror_plane, merge, mirror_bodies
         )
         if not result.is_success:
             return result
-
-        after = await self.get_mass_properties()
-        volume_after = after.data.volume if after.is_success and after.data else None
-
-        if volume_before is None or volume_after is None:
-            return AdapterResult(
-                status=AdapterResultStatus.ERROR,
-                error=(
-                    "The mirror call returned a feature but the volume could "
-                    "not be read before and after, so whether any geometry was "
-                    "produced is unknown."
-                ),
-            )
-        if abs(volume_after - volume_before) <= volume_before * 0.001:
-            return AdapterResult(
-                status=AdapterResultStatus.ERROR,
-                error=(
-                    f"The mirror produced no new geometry (volume "
-                    f"{volume_before:.1f} -> {volume_after:.1f} mm3). "
-                    "SolidWorks returned a feature but mirrored nothing. With "
-                    "mirror_bodies=False this happens whenever the feature's "
-                    "own sketch does not sit on the mirror plane; try "
+        return await _checked_build(
+            self,
+            result,
+            before,
+            built_check.Wording(
+                what="mirror",
+                nothing="The mirror produced no new geometry",
+                advice=(
+                    "With mirror_bodies=False this happens whenever the "
+                    "feature's own sketch does not sit on the mirror plane; try "
                     "mirror_bodies=True to mirror the solid body instead."
                 ),
-            )
+                unknown="whether any geometry was produced",
+            ),
+        )
 
-        return _with_volume_change(result, volume_before, volume_after)
+
+async def _checked_build(
+    adapter: Any,
+    result: AdapterResult[dict[str, Any]],
+    before: dict[str, Any] | None,
+    wording: built_check.Wording,
+) -> AdapterResult[dict[str, Any]]:
+    """A new pattern's or mirror's result with the volume, or why it built nothing.
+
+    :func:`built_check.refusal` decides: SolidWorks' error code, then any
+    change in the part's volume, then (the volume unread) the feature's
+    faces. The part is read after the feature with the summary read (no
+    rebuild), unless SolidWorks failed it or the volume before didn't read.
+
+    Args:
+        adapter: A connected adapter.
+        result: The pattern or mirror call's successful result.
+        before: The part's summary before the call, or None.
+        wording: How the feature says it built nothing.
+
+    Returns:
+        AdapterResult[dict[str, Any]]: ``result`` with the volumes
+        (:func:`_with_volume_change`), or ``ERROR`` when it built nothing.
+    """
+    data = dict(result.data or {})
+    volume_before = _summary_volume(before)
+    volume_after = None
+    if volume_before is not None and not built_check.failed(data):
+        volume_after = _summary_volume(await _summary_keeping_selection(adapter))
+    error = built_check.refusal(data, volume_before, volume_after, wording)
+    if error is not None:
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error=error,
+            execution_time=result.execution_time,
+        )
+    return _with_volume_change(
+        AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data=data,
+            execution_time=result.execution_time,
+        ),
+        volume_before,
+        volume_after,
+    )
 
 
 def _with_volume_change(
-    result: AdapterResult[dict[str, Any]], before: float, after: float
+    result: AdapterResult[dict[str, Any]],
+    before: float | None,
+    after: float | None,
 ) -> AdapterResult[dict[str, Any]]:
     """A pattern or mirror's result, with the volume it changed.
 
     Args:
         result: The feature call's successful result.
-        before: The part's volume before, in mm³.
-        after: The part's volume after, in mm³.
+        before: The part's volume before, in mm³ (None when unread).
+        after: The part's volume after, in mm³ (None when unread).
 
     Returns:
         AdapterResult[dict[str, Any]]: ``result``'s data plus
         ``volume_before``, ``volume_after``, ``volume_change`` (negative for a
-        cut) and ``volume_ratio``.
+        cut) and ``volume_ratio``; the last two None unless both were read
+        (the ratio also for no volume before).
     """
     data = dict(result.data or {})
     data["volume_before"] = before
     data["volume_after"] = after
-    data["volume_change"] = after - before
-    data["volume_ratio"] = round(after / before, 6)
+    data["volume_change"] = None
+    data["volume_ratio"] = None
+    if before is not None and after is not None:
+        data["volume_change"] = round(after - before, built_check.VOLUME_DECIMALS)
+        data["volume_ratio"] = round(after / before, 6) if before else None
     return AdapterResult(
         status=AdapterResultStatus.SUCCESS,
         data=data,
@@ -5038,10 +5077,10 @@ def _mirror_feature_impl(
     call. Everything it acts on must be pre-selected under the right mark, so
     the marks are the whole game - see ``_MIRROR_MARK_*``.
 
-    Whether the mirror actually produced geometry is checked by the caller,
-    which can read volume through ``get_mass_properties``. Of features (not
-    bodies), one that a listed pattern or mirror repeats already is left out
-    first (:mod:`.pattern_seeds`).
+    What the new mirror built (its faces and error code,
+    :func:`built_check.facts`) is read here, and judged by the caller. Of
+    features (not bodies), one that a listed pattern or mirror repeats
+    already is left out first (:mod:`.pattern_seeds`).
 
     Args:
         adapter: A connected ``PyWin32Adapter`` with a valid ``currentModel``.
@@ -5053,7 +5092,8 @@ def _mirror_feature_impl(
     Returns:
         AdapterResult[dict[str, Any]]: The mirror feature's name and inputs:
         ``mirrored`` is what was selected, and ``left_out`` (when any was)
-        each ``feature`` left out with the ``patterned_by`` that repeats it.
+        each ``feature`` left out with the ``patterned_by`` that repeats it;
+        then :func:`built_check.facts`.
 
     Raises:
         Exception: Propagated through ``_handle_com_operation``.
@@ -5156,6 +5196,7 @@ def _mirror_feature_impl(
             "mirror_plane": mirror_plane,
             "merge": bool(merge),
             "mirror_bodies": bool(mirror_bodies),
+            **built_check.facts(adapter, feature),
         }
 
     return cast(
@@ -5192,9 +5233,10 @@ def _pattern_circular_impl(
     help, ``IFeatureManager::FeatureCircularPattern5``); ``FlipDirection``
     patterns the other way round the axis.
 
-    Whether anything was produced is checked by the caller, which can read
-    volume through ``get_mass_properties``. A listed feature that a listed
-    pattern or mirror repeats already is left out first (:mod:`.pattern_seeds`).
+    What the new pattern built (its faces and error code,
+    :func:`built_check.facts`) is read here, and judged by the caller. A
+    listed feature that a listed pattern or mirror repeats already is left
+    out first (:mod:`.pattern_seeds`).
 
     Args:
         adapter: A connected ``PyWin32Adapter`` with a valid ``currentModel``.
@@ -5208,7 +5250,8 @@ def _pattern_circular_impl(
     Returns:
         AdapterResult[dict[str, Any]]: The pattern's name and inputs:
         ``patterned`` is what was selected, and ``left_out`` (when any was)
-        each ``feature`` left out with the ``patterned_by`` that repeats it.
+        each ``feature`` left out with the ``patterned_by`` that repeats it;
+        then :func:`built_check.facts`.
 
     Raises:
         Exception: Propagated through ``_handle_com_operation``.
@@ -5331,6 +5374,7 @@ def _pattern_circular_impl(
             "angle": float(angle),
             "equal_spacing": bool(equal_spacing),
             "reverse_direction": bool(reverse_direction),
+            **built_check.facts(adapter, feature),
         }
 
     return cast(

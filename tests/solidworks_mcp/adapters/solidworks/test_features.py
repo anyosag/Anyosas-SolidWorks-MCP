@@ -1204,7 +1204,11 @@ class TestSolidWorksFeaturesMixinSweepLoft:
 
 
 class TestMirrorAndPatternVolumeBracketing:
-    """Cover the async wrapper methods' before/after volume-check branches."""
+    """The async wrappers' volume fallback, for a feature whose faces didn't read.
+
+    The impl is patched to data without ``faces_made``, so the volume before
+    and after (the summary read, never ``get_mass_properties``) decides.
+    """
 
     @pytest.mark.asyncio
     async def test_mirror_feature_errors_when_volume_unreadable(
@@ -1212,7 +1216,8 @@ class TestMirrorAndPatternVolumeBracketing:
     ) -> None:
         adapter = _build_adapter(monkeypatch)
         adapter.currentModel = MagicMock()
-        adapter.get_mass_properties = AsyncMock(
+        adapter.get_mass_properties = AsyncMock()
+        adapter.get_model_geometry_summary = AsyncMock(
             return_value=AdapterResult(
                 status=AdapterResultStatus.ERROR, error="no solid bodies"
             )
@@ -1226,6 +1231,8 @@ class TestMirrorAndPatternVolumeBracketing:
             result = await adapter.mirror_feature(["Body1"], "Right Plane")
         assert result.is_error
         assert "volume could not be read" in (result.error or "")
+        assert "faces could not be counted" in (result.error or "")
+        adapter.get_mass_properties.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_mirror_feature_errors_when_volume_did_not_grow(
@@ -1233,10 +1240,7 @@ class TestMirrorAndPatternVolumeBracketing:
     ) -> None:
         adapter = _build_adapter(monkeypatch)
         adapter.currentModel = MagicMock()
-        same_volume = AdapterResult(
-            status=AdapterResultStatus.SUCCESS, data=SimpleNamespace(volume=100.0)
-        )
-        adapter.get_mass_properties = AsyncMock(return_value=same_volume)
+        adapter.get_model_geometry_summary = AsyncMock(return_value=_summary(100.0))
         with patch(
             "solidworks_mcp.adapters.solidworks.features._mirror_feature_impl",
             return_value=AdapterResult(
@@ -1253,7 +1257,7 @@ class TestMirrorAndPatternVolumeBracketing:
     ) -> None:
         adapter = _build_adapter(monkeypatch)
         adapter.currentModel = MagicMock()
-        adapter.get_mass_properties = AsyncMock(
+        adapter.get_model_geometry_summary = AsyncMock(
             return_value=AdapterResult(status=AdapterResultStatus.ERROR, error="n/a")
         )
         with patch(
@@ -1272,10 +1276,7 @@ class TestMirrorAndPatternVolumeBracketing:
     ) -> None:
         adapter = _build_adapter(monkeypatch)
         adapter.currentModel = MagicMock()
-        same_volume = AdapterResult(
-            status=AdapterResultStatus.SUCCESS, data=SimpleNamespace(volume=48431.5)
-        )
-        adapter.get_mass_properties = AsyncMock(return_value=same_volume)
+        adapter.get_model_geometry_summary = AsyncMock(return_value=_summary(48431.5))
         with patch(
             "solidworks_mcp.adapters.solidworks.features._pattern_circular_impl",
             return_value=AdapterResult(
@@ -2369,15 +2370,8 @@ class TestMirrorAndPatternVolumeOutcomes:
 
     @staticmethod
     def _volumes(*values: float) -> AsyncMock:
-        return AsyncMock(
-            side_effect=[
-                AdapterResult(
-                    status=AdapterResultStatus.SUCCESS,
-                    data=SimpleNamespace(volume=v),
-                )
-                for v in values
-            ]
-        )
+        """The summary reads before and after: no rebuild, the selection kept."""
+        return AsyncMock(side_effect=[_summary(v) for v in values])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -2392,11 +2386,12 @@ class TestMirrorAndPatternVolumeOutcomes:
     ) -> None:
         adapter = _build_adapter(monkeypatch)
         adapter.currentModel = MagicMock()
-        adapter.get_mass_properties = self._volumes(100.0)
+        adapter.get_model_geometry_summary = self._volumes(100.0)
         failure = AdapterResult(status=AdapterResultStatus.ERROR, error="no axis")
         monkeypatch.setattr(features, impl, lambda *_a: failure)
 
         assert await getattr(adapter, method)(*args) is failure
+        adapter.get_model_geometry_summary.assert_awaited_once()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -2411,7 +2406,7 @@ class TestMirrorAndPatternVolumeOutcomes:
     ) -> None:
         adapter = _build_adapter(monkeypatch)
         adapter.currentModel = MagicMock()
-        adapter.get_mass_properties = self._volumes(100.0, 250.0)
+        adapter.get_model_geometry_summary = self._volumes(100.0, 250.0)
         monkeypatch.setattr(
             features,
             impl,
@@ -2448,7 +2443,7 @@ class TestMirrorAndPatternVolumeOutcomes:
         """A ring of holes or a mirrored cut removes material: that counts."""
         adapter = _build_adapter(monkeypatch)
         adapter.currentModel = MagicMock()
-        adapter.get_mass_properties = self._volumes(1000.0, 900.0)
+        adapter.get_model_geometry_summary = self._volumes(1000.0, 900.0)
         monkeypatch.setattr(
             features,
             impl,
@@ -2944,7 +2939,9 @@ class TestMirrorAndPatternImplOutcomes:
         adapter.currentModel.Extension.SelectByID2.return_value = True
         adapter.currentModel.FeatureByName.return_value = _selectable_feature()
         adapter.currentModel.FeatureManager.InsertMirrorFeature.return_value = (
-            SimpleNamespace(Name="Mirror1")
+            SimpleNamespace(
+                Name="Mirror1", GetFaceCount=lambda: 9, GetErrorCode2=lambda _w: 0
+            )
         )
 
         result = _mirror_feature_impl(adapter, ["Body1"], "Right Plane", True, True)
@@ -2955,6 +2952,7 @@ class TestMirrorAndPatternImplOutcomes:
             "mirror_plane": "Right Plane",
             "merge": True,
             "mirror_bodies": True,
+            "faces_made": 9,
         }
         first = adapter.currentModel.Extension.SelectByID2.call_args_list[0].args
         assert first[:2] == ("Body1", "SOLIDBODY")
@@ -2993,7 +2991,7 @@ class TestMirrorAndPatternImplOutcomes:
         adapter.currentModel.Extension.SelectByID2.return_value = True
         manager = adapter.currentModel.FeatureManager
         manager.FeatureCircularPattern5.return_value = SimpleNamespace(
-            Name="CirPattern1"
+            Name="CirPattern1", GetFaceCount=lambda: 10, GetErrorCode2=lambda _w: 0
         )
 
         result = _pattern_circular_impl(adapter, ["Cut1"], "Axis1", 6, 180.0, False)
@@ -3006,6 +3004,7 @@ class TestMirrorAndPatternImplOutcomes:
             "angle": 180.0,
             "equal_spacing": False,
             "reverse_direction": False,
+            "faces_made": 10,
         }
         args = manager.FeatureCircularPattern5.call_args.args
         assert args[0] == 6

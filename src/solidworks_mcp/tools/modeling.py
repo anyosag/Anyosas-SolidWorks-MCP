@@ -331,6 +331,27 @@ def _left_out_warning(data: dict[str, Any]) -> str:
     )
 
 
+def _rebuild_warning(data: dict[str, Any]) -> str:
+    """The warning for a pattern or mirror that built but that SolidWorks flags, or ``""``.
+
+    Args:
+        data: The adapter's pattern or mirror data; ``rebuild_issue`` is
+            there when ``IFeature.GetErrorCode2`` flagged the new feature
+            with a warning (an error fails the call).
+
+    Returns:
+        str: E.g. "SolidWorks flags CirPattern2 with a warning
+        (swFeatureErrorUnknown); rebuild_model describes it."
+    """
+    issue = data.get("rebuild_issue")
+    if not isinstance(issue, dict):
+        return ""
+    return (
+        f"SolidWorks flags {data.get('name') or 'the new feature'} with a "
+        f"warning ({issue.get('code_name')}); rebuild_model describes it."
+    )
+
+
 def _summary_data(measured: Any) -> dict[str, Any] | None:
     """A geometry summary's data, from its result or as a plain dict."""
     if isinstance(measured, dict):
@@ -4931,10 +4952,10 @@ async def register_modeling_tools(
         Use it for symmetric parts: model one half, then mirror. Body mirroring (the
         default) is what works for lofts and sweeps; to mirror a cut, name the cut and
         set `mirror_bodies` off. Features a listed pattern already repeats are left
-        out (`left_out`). It fails when the volume doesn't change, which means
-        nothing was mirrored. Needs: an open part with the named bodies or features.
+        out (`left_out`). It fails when the mirror changed nothing or failed to
+        rebuild. Needs: an open part with the named bodies or features.
         Changes: adds a Mirror feature. Returns: `mirror` with `name`, `mirrored`,
-        `mirror_plane`, `merge`, `mirror_bodies`, and `volume_before`,
+        `mirror_plane`, `merge`, `mirror_bodies`, `faces_made`, and `volume_before`,
         `volume_after` and `volume_change` (mm³, negative for a cut).
 
         Args:
@@ -4961,7 +4982,7 @@ async def register_modeling_tools(
             "mirror": data,
             "execution_time": result.execution_time,
         }
-        _add_warnings(reply, [_left_out_warning(data)])
+        _add_warnings(reply, [_left_out_warning(data), _rebuild_warning(data)])
         return await _expected(reply, input_data.expect)
 
     @mcp.tool()
@@ -4974,12 +4995,12 @@ async def register_modeling_tools(
         that many degrees (360 by default), or `step_angle` for the degrees between
         neighbours, e.g. 3 instances 60 degrees apart; `reverse_direction` turns the
         other way. Features a listed pattern already repeats are left out
-        (`left_out`). It fails when the volume doesn't change, which means no instance
-        landed on the part. Needs: an open part with the named features and axis.
-        Changes: adds a circular pattern feature. Returns: `pattern` with `name`,
-        `patterned`, `axis`, `count`, `step_angle`, `total_angle`,
-        `reverse_direction`, and `volume_before`, `volume_after` and `volume_change`
-        (mm³, negative for cuts).
+        (`left_out`). It fails when the pattern changed nothing (no instance landed
+        on the part) or failed to rebuild. Needs: an open part with the named features
+        and axis. Changes: adds a circular pattern feature. Returns: `pattern` with
+        `name`, `patterned`, `axis`, `count`, `step_angle`, `total_angle`,
+        `reverse_direction`, `faces_made`, and `volume_before`, `volume_after` and
+        `volume_change` (mm³, negative for cuts).
 
         Args:
             input_data: The pattern. `features` (at least one), `axis` and `count`
@@ -5030,7 +5051,7 @@ async def register_modeling_tools(
             "pattern": data,
             "execution_time": result.execution_time,
         }
-        _add_warnings(reply, [_left_out_warning(data)])
+        _add_warnings(reply, [_left_out_warning(data), _rebuild_warning(data)])
         return await _expected(reply, input_data.expect)
 
     @mcp.tool()
