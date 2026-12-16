@@ -21,7 +21,20 @@ separately, on both kinds of part, to show which ones grow:
   does, ``Select4`` through ``Invoke``, and one ``IModelDocExtension.MultiSelect2``;
 * the ``select_edges`` tool itself, with the time and calls of the index's
   reads (``PartIndex.face_box``, ``read_edges``, ``describe``,
-  ``edges_in_reach``), the candidates, the selection and the flags.
+  ``edges_in_reach``, ``pick_face``, ``face_at``), the convexity reads
+  (``ConvexityReader.read``), the candidates, the selection and the flags;
+* SolidWorks' own pick at a point on each of 20 sampled faces
+  (``PartIndex.pick_face``) against finding the face by box (``face_at``
+  with the pick off, which reads every face's box): the face each way, the
+  time each way, and the selection kept (each trial pick is taken back);
+* each feature's ``IFeature.GetBox`` against the boxes of the faces it owns
+  (``IFeature.GetFaces``), and the faces owned against the bodies'
+  ``GetFaceCount``: whether a box far from a feature could leave all its
+  faces out of a scan unread;
+* with ``--try-command-in-progress`` only, face boxes with
+  ``ISldWorks.CommandInProgress`` off, on and off again. It made SolidWorks
+  2026 crash sooner in its idle-time refresh (pitfall #26), so it is never
+  set without the flag, and it is set back to what it was.
 
 It is the speed probe's machinery, loaded from ``probe_speed_plan.py``: the
 warm-up, the ``PyWin32Adapter`` connect and disconnect, the tools called in
@@ -65,6 +78,7 @@ Usage (SolidWorks running, nothing else driving it, the user's OK)::
     $env:PYTHONPATH = "src"
     .venv\\Scripts\\python.exe tests/scripts/probe_select_edges_speed.py --live --only light_plate
     .venv\\Scripts\\python.exe tests/scripts/probe_select_edges_speed.py --live --part <file.SLDPRT> --rollback-before <feature> --query-file <query.json>
+    .venv\\Scripts\\python.exe tests/scripts/probe_select_edges_speed.py --live --only light_plate --try-command-in-progress
     .venv\\Scripts\\python.exe tests/scripts/probe_select_edges_speed.py --dry-run
 
 ``--dry-run`` never touches SolidWorks: it runs the checks on
@@ -103,7 +117,9 @@ from solidworks_mcp.adapters import sw_type_info
 from solidworks_mcp.adapters.pywin32_adapter import PyWin32Adapter
 from solidworks_mcp.adapters.solidworks import edge_index, edge_rules
 from solidworks_mcp.adapters.solidworks.com_utils import as_list, selection_count
+from solidworks_mcp.adapters.solidworks.edge_convexity import ConvexityReader
 from solidworks_mcp.adapters.solidworks.face_selection import describe_edge
+from solidworks_mcp.adapters.solidworks.raw_dispatch import call
 
 
 def _load_speed_probe() -> Any:
@@ -144,7 +160,12 @@ PLATE_QUERY = {
 PLATE_RIMS = 260
 
 #: ``--part``, ``--rollback-before`` and ``--query``, set by :func:`main`.
-TARGET: dict[str, Any] = {"part": None, "rollback_before": None, "query": None}
+TARGET: dict[str, Any] = {
+    "part": None,
+    "rollback_before": None,
+    "query": None,
+    "command_in_progress": False,
+}
 
 #: ``DISPATCH_METHOD | DISPATCH_PROPERTYGET``: how pywin32 reads a zero-argument member.
 READ = 3
@@ -452,6 +473,189 @@ async def tool_call(p: Any, query: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: How many faces ``face_picks`` tries a point on.
+PICK_SAMPLE = 20
+
+
+def _point_on(face: Any) -> list[float] | None:
+    """A point on ``face`` (mm): the closest one to the middle of its box."""
+    box = edge_index.box_from_corners(call(face, "IFace2", "GetBox"))
+    if box is None:
+        return None
+    middle = [(a + b) / 2 for a, b in zip(*box, strict=True)]
+    on = as_list(call(face, "IFace2", "GetClosestPointOn", *middle))
+    return [float(c) * 1000.0 for c in on[:3]] if len(on) >= 3 else None
+
+
+def face_picks(adapter: Any, faces: list[Any]) -> dict[str, Any]:
+    """SolidWorks' pick (``PartIndex.pick_face``) against the boxes (``face_at``).
+
+    For a point on each of :data:`PICK_SAMPLE` faces spread over ``faces``:
+    the face each way, the time each way, and the selection before and after
+    (every trial pick is taken back). The boxes' index is a fresh one with
+    the pick turned off, so its time includes reading every face's box.
+    """
+    model = adapter.currentModel
+    step = max(1, len(faces) // PICK_SAMPLE)
+    points = [
+        (face, point)
+        for face in faces[::step][:PICK_SAMPLE]
+        if (point := _point_on(face)) is not None
+    ]
+    manager = model.SelectionManager
+    sw_type_info.flag_members(manager, "GetSelectedObjectCount2")
+    before = manager.GetSelectedObjectCount2(-1)
+    picker = edge_index.PartIndex(adapter, model, None)
+    picked, pick_s = _timed(lambda: [picker.pick_face(point) for _f, point in points])
+    after = manager.GetSelectedObjectCount2(-1)
+    boxes = edge_index.PartIndex(adapter, model, None)
+    boxes.pick_face = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
+
+    def by_box(point: list[float]) -> Any:
+        try:
+            return boxes.face_at(point)
+        except LookupError:
+            return None
+
+    found, box_s = _timed(lambda: [by_box(point) for _f, point in points])
+    same = sum(
+        1
+        for a, b in zip(picked, found, strict=True)
+        if a is not None
+        and b is not None
+        and sw_type_info.same_com_object(a.handle, b.handle)
+    )
+    both = sum(
+        1 for a, b in zip(picked, found, strict=True) if a is not None and b is not None
+    )
+    return {
+        "points": len(points),
+        "picked": sum(1 for face in picked if face is not None),
+        "pick_ms": _per_ms(pick_s, len(points)),
+        "boxes_s": round(box_s, 3),
+        "boxes_face_boxes": boxes.counts["face_boxes"],
+        "found_both_ways": both,
+        "same_face_both_ways": same,
+        "selection_before": before,
+        "selection_after": after,
+    }
+
+
+def _feature_box(feature: Any) -> edge_index.Box | None:
+    """``IFeature.GetBox``: its box through its in/out ``VARIANT`` argument, or None."""
+    import pythoncom
+
+    disp = _raw(feature)
+    dispid = disp.GetIDsOfNames(0, "GetBox")
+    # (VT_BOOL) GetBox([in, out] VARIANT* BBox), as the makepy wrapper declares it.
+    ok, box = disp.InvokeTypes(
+        dispid, 0, DISPATCH_METHOD, (11, 0), ((16396, 3),), pythoncom.Empty
+    )
+    return edge_index.box_from_corners(box) if ok else None
+
+
+def _box_union(boxes: list[edge_index.Box | None]) -> edge_index.Box | None:
+    known = [box for box in boxes if box is not None]
+    if not known:
+        return None
+    low = tuple(min(box[0][i] for box in known) for i in range(3))
+    high = tuple(max(box[1][i] for box in known) for i in range(3))
+    return low, high  # type: ignore[return-value]
+
+
+def _overshoot_mm(outer: edge_index.Box, inner: edge_index.Box) -> float:
+    """How far ``inner`` sticks out of ``outer`` on its worst side, mm."""
+    worst = max(
+        max(outer[0][i] - inner[0][i], inner[1][i] - outer[1][i]) for i in range(3)
+    )
+    return round(max(worst, 0.0) * 1000.0, 6)
+
+
+def feature_boxes(adapter: Any) -> dict[str, Any]:
+    """Whether ``IFeature.GetBox`` could rule features out before their faces are read.
+
+    A scan reads every face's box after each rebuild (about 8,800 on
+    MMPLA_Base_v38). If each feature's box held the faces it owns
+    (``IFeature.GetFaces``), and the features owned every face of the
+    bodies, a box far from a feature would leave all its faces out unread.
+    This reads, for each top-level feature with faces, its box and its
+    faces' boxes, and counts the faces owned against ``IBody2.GetFaceCount``.
+    """
+    model = adapter.currentModel
+    features, rows, feature_box_s = [], [], 0.0
+    feature = call(model, "IModelDoc2", "FirstFeature")
+    while feature is not None:
+        features.append(feature)
+        feature = call(feature, "IFeature", "GetNextFeature")
+    owned = 0
+    for feature in features:
+        faces = as_list(call(feature, "IFeature", "GetFaces"))
+        if not faces:
+            continue
+        owned += len(faces)
+        box, seconds = _timed(lambda f=feature: _feature_box(f))
+        feature_box_s += seconds
+        union = _box_union(
+            [
+                edge_index.box_from_corners(call(face, "IFace2", "GetBox"))
+                for face in faces
+            ]
+        )
+        holds = box is not None and edge_index.holds(box, union, edge_index.BOX_SLACK_M)
+        rows.append(
+            {
+                "name": call(feature, "IFeature", "Name"),
+                "type": call(feature, "IFeature", "GetTypeName2"),
+                "faces": len(faces),
+                "box_holds_faces": holds,
+                "overshoot_mm": None
+                if box is None or union is None
+                else _overshoot_mm(box, union),
+            }
+        )
+    body_faces = sum(
+        int(call(body, "IBody2", "GetFaceCount") or 0) for body in _bodies(adapter)
+    )
+    return {
+        "features": len(features),
+        "with_faces": len(rows),
+        "boxes_hold_faces": sum(1 for row in rows if row["box_holds_faces"]),
+        "faces_owned": owned,
+        "body_faces": body_faces,
+        "feature_box_ms": _per_ms(feature_box_s, len(rows)),
+        "not_held": [row for row in rows if not row["box_holds_faces"]][:15],
+    }
+
+
+def command_in_progress(adapter: Any, faces: list[Any]) -> dict[str, Any]:
+    """Face boxes with ``ISldWorks.CommandInProgress`` off, on, then off again.
+
+    Only with ``--try-command-in-progress``: it made SolidWorks 2026 crash
+    sooner in its idle-time refresh (pitfall #26). It is set back to what it
+    was even when a read fails.
+    """
+    app = adapter.swApp
+
+    def boxes() -> float:
+        _, seconds = _timed(lambda: [call(face, "IFace2", "GetBox") for face in faces])
+        return seconds
+
+    was = bool(app.CommandInProgress)
+    off = boxes()
+    app.CommandInProgress = True
+    try:
+        on = boxes()
+    finally:
+        app.CommandInProgress = was
+    return {
+        "faces": len(faces),
+        "off_ms": _per_ms(off, len(faces)),
+        "on_ms": _per_ms(on, len(faces)),
+        "off_again_ms": _per_ms(boxes(), len(faces)),
+        "restored": bool(app.CommandInProgress) == was,
+    }
+
+
 def kept_edges(adapter: Any, query: dict[str, Any]) -> list[Any]:
     """The edges the query keeps, from the index the tool call left (nothing read again)."""
     selector = edge_rules.EdgeRuleSelector(adapter)
@@ -481,6 +685,32 @@ async def measure_open_part(p: Any, r: Any, query: dict[str, Any], label: str) -
         measured.get("raw_describe_agrees"),
         measured.get("raw_describe_agrees"),
     )
+    picks = r.measure(
+        f"{label}.face_picks",
+        p.raw("face_picks", lambda: face_picks(p.adapter, faces)),
+    )
+    r.time(f"{label}.pick_ms", picks.get("pick_ms"))
+    r.expect(
+        f"{label}: every trial pick was taken back",
+        picks.get("selection_after") == picks.get("selection_before"),
+        picks.get("selection_after"),
+        picks.get("selection_before"),
+    )
+    r.expect(
+        f"{label}: a face the pick keeps is the face the boxes find",
+        picks.get("same_face_both_ways") == picks.get("found_both_ways"),
+        picks.get("same_face_both_ways"),
+        picks.get("found_both_ways"),
+    )
+    r.measure(
+        f"{label}.feature_boxes",
+        p.raw("feature_boxes", lambda: feature_boxes(p.adapter)),
+    )
+    if TARGET["command_in_progress"]:
+        r.measure(
+            f"{label}.command_in_progress",
+            p.raw("command_in_progress", lambda: command_in_progress(p.adapter, faces)),
+        )
     called = r.measure(f"{label}.tool", await tool_call(p, query))
     r.time(f"{label}.select_edges_s", called.get("execution_time"))
     kept = p.raw("kept", lambda: kept_edges(p.adapter, query))
@@ -579,6 +809,9 @@ MEMBERS = (
     (edge_index.PartIndex, "read_edges"),
     (edge_index.PartIndex, "describe"),
     (edge_index.PartIndex, "edges_in_reach"),
+    (edge_index.PartIndex, "pick_face"),
+    (edge_index.PartIndex, "face_at"),
+    (ConvexityReader, "read"),
     (edge_rules.EdgeRuleSelector, "candidates"),
     (edge_rules.EdgeRuleSelector, "select"),
     (edge_rules, "match_rules"),
@@ -586,13 +819,22 @@ MEMBERS = (
     (sw_type_info, "flag_members"),
 )
 COM_MEMBERS = {
-    "IModelDoc2": ("GetUpdateStamp", "ClearSelection2"),
-    "IModelDocExtension": ("MultiSelect2",),
-    "IEdge": ("GetCurve", "GetCurveParams2", "GetStartVertex", "GetEndVertex"),
+    "IModelDoc2": ("GetUpdateStamp", "ClearSelection2", "FirstFeature"),
+    "IModelDocExtension": ("MultiSelect2", "SelectByID2"),
+    "ISelectionMgr": ("GetSelectedObjectCount2", "GetSelectedObject6", "DeSelect2"),
+    "IEdge": (
+        "GetCurve",
+        "GetCurveParams2",
+        "GetStartVertex",
+        "GetEndVertex",
+        "GetTwoAdjacentFaces2",
+    ),
     "ICurve": ("IsCircle", "IsLine"),
     "IVertex": ("GetPoint",),
-    "IFace2": ("GetBox", "GetEdges"),
+    "IFace2": ("GetBox", "GetEdges", "GetClosestPointOn", "GetBody"),
     "IBody2": ("GetFaces", "GetFaceCount", "GetEdgeCount"),
+    "IFeature": ("GetBox", "GetFaces", "GetNextFeature", "GetTypeName2"),
+    "ISurface": ("EvaluateAtPoint",),
     "IEntity": ("Select4",),
 }
 
@@ -623,7 +865,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rollback-before", default=None)
     parser.add_argument("--query", default=None)
     parser.add_argument("--query-file", default=None)
+    parser.add_argument("--try-command-in-progress", action="store_true")
     known, rest = parser.parse_known_args(args)
+    TARGET["command_in_progress"] = known.try_command_in_progress
     if known.part:
         part = Path(known.part)
         if not part.is_file():
