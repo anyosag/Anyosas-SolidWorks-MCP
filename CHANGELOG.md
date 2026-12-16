@@ -20,9 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SOLIDWORKS_MCP_SOLIDWORKS_PID` in the server's environment picks the
   instance through its `SolidWorks_PID_<pid>` entry: a process id binds
   that SolidWorks only, and `auto` binds a running SolidWorks no other live
-  server is bound to (each server now writes the SolidWorks it binds to in
-  its session file as it connects, and picks under a lock file so two
-  servers starting together take two). Unset, nothing changes. A bound
+  server is bound to, the one started last when several are free: the one
+  just started for the agent, not the one the user has had open all along.
+  Each server now writes the SolidWorks it binds to in its session file as
+  it connects, and `auto` picks under a lock file, so two servers starting
+  together take two. Unset, nothing changes. A bound
   server never starts SolidWorks and never reconnects to another one: when
   its SolidWorks exits, calls return `solidworks_unavailable` naming it.
   With `--hot-reload` the relay names itself to each server it starts

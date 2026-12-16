@@ -15,8 +15,9 @@ SolidWorks processes at once:
 * a process id: that SolidWorks only.
 * ``auto``: a running SolidWorks no other live MCP server is bound to (each
   server writes the one it is bound to in its session file, ``sessions.py``),
-  the one started first when several are free. A server the hot-reload relay
-  starts in place of another keeps the one its predecessor had.
+  the one started last when several are free (:func:`pick_free`). A server
+  the hot-reload relay starts in place of another keeps the one its
+  predecessor had.
 
 With a process id or ``auto`` the server never starts SolidWorks, and once
 bound it stays on that SolidWorks: when it exits, calls return
@@ -126,16 +127,20 @@ def pick_free(
 ) -> int:
     """The SolidWorks an ``auto`` server takes (0: none).
 
+    Of several free ones, the one started last: the SolidWorks the user just
+    started for a new agent, or started again after one crashed. The one
+    started first is usually the SolidWorks the user has been working in.
+
     Args:
         running: The process ids of the running SolidWorks.
         claimed: The ones other live servers are bound to, with their pids.
         inherited: The one the server this one replaces had (a hot reload
             starts the new server while the old one still holds it).
-        started: When a process started (smaller is earlier; ``None``:
+        started: When a process started (larger is later; ``None``:
             unknown, counted last).
 
     Returns:
-        int: ``inherited`` while it runs, else the free one started first
+        int: ``inherited`` while it runs, else the free one started last
         (the lowest process id among those whose start can't be read).
     """
     pids = set(running)
@@ -145,11 +150,11 @@ def pick_free(
     if not free:
         return 0
 
-    def order(pid: int) -> tuple[float, int]:
+    def order(pid: int) -> tuple[bool, float, int]:
         when = started(pid)
-        return (float("inf") if when is None else float(when), pid)
+        return (when is not None, float(when or 0), -pid)
 
-    return min(free, key=order)
+    return max(free, key=order)
 
 
 def _servers(claimed: Mapping[int, list[int]]) -> str:

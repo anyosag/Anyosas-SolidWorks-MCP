@@ -150,17 +150,19 @@ def test_an_entry_gone_by_the_time_it_is_bound_raises(tmp_path: Path) -> None:
 # ---- picking a free one ----------------------------------------------------
 
 
-def test_the_free_one_started_first_is_picked() -> None:
+def test_the_free_one_started_last_is_picked() -> None:
+    """The one just started for the agent, not the one the user works in."""
     started = {1: 500, 2: 100, 3: 300}
 
-    assert pick_free([1, 2, 3], {}, started=started.get) == 2
-    assert pick_free([1, 2, 3], {2: [22]}, started=started.get) == 3
+    assert pick_free([1, 2, 3], {}, started=started.get) == 1
+    assert pick_free([1, 2, 3], {1: [22]}, started=started.get) == 3
 
 
 def test_one_whose_start_is_unknown_comes_last_then_by_process_id() -> None:
-    started = {9: 500}
+    started = {9: 500, 7: 100}
 
     assert pick_free([7, 8, 9], {}, started=started.get) == 9
+    assert pick_free([7, 8], {}, started=started.get) == 7  # known beats unknown
     assert pick_free([8, 7], {}) == 7
 
 
@@ -182,8 +184,8 @@ def test_two_servers_take_two_solidworks(tmp_path: Path) -> None:
     first = _processes(com, _register(tmp_path, 11)).claim_free()
     second = _processes(com, _register(tmp_path, 22)).claim_free()
 
-    assert (first, second) == (SW_A, SW_B)  # the one started first goes first
-    assert _register(tmp_path, 33).claims() == {SW_A: [11], SW_B: [22]}
+    assert (first, second) == (SW_B, SW_A)  # the one started last goes first
+    assert _register(tmp_path, 33).claims() == {SW_B: [11], SW_A: [22]}
     assert not (tmp_path / "choosing.lock").exists()
 
 
@@ -207,15 +209,19 @@ def test_a_third_server_finds_none_free(tmp_path: Path) -> None:
 
 
 def test_a_hot_reload_keeps_the_old_server_s_solidworks(tmp_path: Path) -> None:
-    """The relay starts the new server while the old one still holds it."""
+    """The relay starts the new server while the old one still holds A.
+
+    B is free and started last: any other server would take B.
+    """
     com = FakeCom()
     com.register(SW_A, "app-1")
     com.register(SW_B, "app-2")
     _register(tmp_path, 22, relay=7).record(SW_A, ("", "Part1"))
-    _register(tmp_path, 44).record(SW_B, None)
 
     new = _processes(com, _register(tmp_path, 33, relay=7))
+    stranger = _processes(com, _register(tmp_path, 44, relay=8))
 
+    assert stranger.free() == SW_B
     assert new.free() == SW_A
     assert new.claim_free() == SW_A
 

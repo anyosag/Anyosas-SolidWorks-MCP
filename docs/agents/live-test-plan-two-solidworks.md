@@ -58,17 +58,21 @@ Each session loads only its own entry.
 
 ## Steps
 
-Record each reply's `message`, `error_type` and `server_time_s`.
+Record each reply's `message`, `error_type` and `server_time_s`. The session
+files say which SolidWorks each server took:
 
-1. **Each pinned server binds its own SolidWorks.** In T1 and T2, call
-   `get_model_info`. Then list the session files:
+```powershell
+Get-ChildItem "$env:LOCALAPPDATA\solidworks_mcp\sessions\*.json" | ForEach-Object { Get-Content $_ }
+```
 
-   ```powershell
-   Get-ChildItem "$env:LOCALAPPDATA\solidworks_mcp\sessions\*.json" | ForEach-Object { Get-Content $_ }
-   ```
-
-   Expect one file per server, `solidworks_pid` A for T1's and B for T2's.
-2. **Parallel work.** Send T1 and T2, at the same time, the same small build:
+1. **Auto takes the SolidWorks started last.** Before T1 and T2, start T3
+   and call `get_model_info`. Expect T3's session file to show B, not A
+   (which has been open longer). If another session's file already names A,
+   this only shows the claim is respected. End T3.
+2. **Each pinned server binds its own SolidWorks.** In T1 and T2, call
+   `get_model_info`. Expect one session file per server, `solidworks_pid` A
+   for T1's and B for T2's.
+3. **Parallel work.** Send T1 and T2, at the same time, the same small build:
    `create_part`, a 40 x 20 mm rectangle on Front, `exit_sketch`, a 10 mm
    `create_extrusion`, `verify_model` (expect volume 8000 mm³). Expect:
    - no `active_document_changed` in either session;
@@ -76,26 +80,26 @@ Record each reply's `message`, `error_type` and `server_time_s`.
      scratch part in its own SolidWorks;
    - the two builds overlap in time, and each takes about as long as the
      same build alone (time one alone first).
-3. **Windows stay apart.** In T2, `set_solidworks_window` with `state:
-   "minimize"`, then `create_part`. Expect B to stay minimized and A untouched (still in
-   the state it was).
-4. **A third server with auto finds none free.** Start T3 and call
+4. **Windows stay apart.** In T2, `set_solidworks_window` with `state:
+   "minimize"`, then `create_part`. Expect B to stay minimized and A
+   untouched (still in the state it was).
+5. **A third server with auto finds none free.** Start T3 again and call
    `get_model_info`. Expect `solidworks_unavailable` whose message names
    both: `SolidWorks <A>: MCP server <T1's pid>; SolidWorks <B>: MCP server
    <T2's pid>`.
-5. **Auto takes the one let go.** End T2's session (its server exits and
+6. **Auto takes the one let go.** End T2's session (its server exits and
    its session file goes). In T3, call `get_model_info` again (wait 30 s
    first: a failed connect isn't retried sooner). Expect it to work, and
    T3's session file to show B.
-6. **A hot reload keeps it.** In T3, `create_part`, then `reload_mcp_server`,
+7. **A hot reload keeps it.** In T3, `create_part`, then `reload_mcp_server`,
    then `list_open_documents`. Expect T3's scratch part still listed (the
    new server kept B) and its session file still B.
-7. **A closed SolidWorks is not replaced.** Close B (discard the scratch
+8. **A closed SolidWorks is not replaced.** Close B (discard the scratch
    parts). In T3 call `get_model_info`. Expect `solidworks_unavailable`
    saying the server stays on SolidWorks process B and to restart it; it
    must not bind A, where T1 is. Then in T1 call `get_model_info`: still A,
    working.
-8. **A wrong process id says so.** Change T2's entry to a process id that
+9. **A wrong process id says so.** Change T2's entry to a process id that
    isn't running, start it, call `get_model_info`. Expect
    `solidworks_unavailable` naming the setting and listing the SolidWorks
    running now (A).

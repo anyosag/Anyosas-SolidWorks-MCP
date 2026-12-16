@@ -379,9 +379,21 @@ async def test_two_auto_servers_take_one_solidworks_each(
     await first.connect()
     await second.connect()
 
-    assert first.swApp is machine.apps[A_PID]  # started first
-    assert second.swApp is machine.apps[B_PID]
-    assert (_recorded(tmp_path, 11), _recorded(tmp_path, 22)) == (A_PID, B_PID)
+    assert first.swApp is machine.apps[B_PID]  # started last
+    assert second.swApp is machine.apps[A_PID]
+    assert (_recorded(tmp_path, 11), _recorded(tmp_path, 22)) == (B_PID, A_PID)
+
+
+async def test_auto_takes_the_solidworks_started_last(
+    server: PyWin32Adapter, machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A, open all along, is likely the user's; C was just started for this agent."""
+    monkeypatch.setenv(ENV, "auto")
+    machine.start(C_PID, C_FRAME)
+
+    await server.connect()
+
+    assert server.swApp is machine.apps[C_PID]
 
 
 async def test_auto_with_every_solidworks_taken_binds_nothing(
@@ -438,14 +450,14 @@ async def test_a_hot_reloaded_server_keeps_its_solidworks(
     sleeps: list[float],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The relay starts the new server while the old one still holds B."""
+    """The relay starts the new server while the old one still holds A."""
     monkeypatch.setenv(ENV, "auto")
-    _other_server(tmp_path, 22, B_PID, relay=7)
+    _other_server(tmp_path, 22, A_PID, relay=7)
     new = _server(machine, tmp_path, 33, relay=7)
 
     await new.connect()
 
-    assert new.swApp is machine.apps[B_PID]  # not A, though A started first
+    assert new.swApp is machine.apps[A_PID]  # not B, though B started last
 
 
 async def test_a_failure_after_binding_lets_the_solidworks_go(
@@ -455,7 +467,7 @@ async def test_a_failure_after_binding_lets_the_solidworks_go(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(ENV, "auto")
-    machine.apps[A_PID].revision = None  # never answers
+    machine.apps[B_PID].revision = None  # the one it takes never answers
 
     with pytest.raises(SolidWorksMCPError, match="did not become ready"):
         await server.connect()

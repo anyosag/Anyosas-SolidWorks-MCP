@@ -224,7 +224,7 @@ cores. Every running SolidWorks also registers itself by its process id
 | Value | The server drives |
 |---|---|
 | unset (default) | whichever SolidWorks Windows finds first; it starts one when none is running |
-| `auto` | a running SolidWorks no other server is driving, the one started first when several are free |
+| `auto` | a running SolidWorks no other server is driving; when several are free, the one started last |
 | a process id | that SolidWorks only |
 
 With `auto` or a process id the server never starts SolidWorks, and once
@@ -256,7 +256,9 @@ Set `auto` once, and each new session takes a free SolidWorks:
    Start menu, or the 3DEXPERIENCE launcher for that edition) while the first
    is open, and check Task Manager shows two `SLDWORKS.exe`.
 2. Start (or restart) two Claude Code sessions. The first server takes the
-   SolidWorks that started first, the second takes the other one.
+   SolidWorks started last, the second takes the other one. A free
+   SolidWorks you have had open all along is taken last, so start a new one
+   for each new agent and keep working in yours.
 3. A third session finds both taken; its calls fail with
    `solidworks_unavailable`, naming which server drives which SolidWorks.
    Start a third SolidWorks and retry.

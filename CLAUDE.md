@@ -339,8 +339,10 @@ updated 2026-04-24.
   (`adapters/solidworks/instances.py`). Every SolidWorks registers itself in
   the running object table as `SolidWorks_PID_<pid>`; `GetActiveObject`
   finds only one of them, so unset, every server binds the same SolidWorks.
-  - `auto`: a running SolidWorks no other live server is bound to, the one
-    started first when several are free. Servers write the SolidWorks they
+  - `auto`: a running SolidWorks no other live server is bound to; of
+    several free ones, the one started last (the one just started for this
+    agent, or again after a crash; the oldest is usually the SolidWorks the
+    user works in). Servers write the SolidWorks they
     are bound to in their session file at connect, and pick under
     `choosing.lock` in the sessions folder, so two starting together take
     two. A server the hot-reload relay starts in place of another (same
