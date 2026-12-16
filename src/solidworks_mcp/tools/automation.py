@@ -307,6 +307,36 @@ _KEEPS_SOLIDS = frozenset(
 ) | frozenset(name for name, hints in TOOL_HINTS.items() if hints.read_only)
 
 
+#: The tools that save a document: the active one, or the step's `document`.
+#: Without `file_path` they save it in place, the saves `skip_repeated_saves`
+#: skips when a later step makes the same one.
+_SAVE_TOOLS = frozenset({"save_file", "save_part", "save_assembly"})
+
+#: Tools that take `document` but close, rename, open, insert or read
+#: documents or their files. A save before one of them is never left to a
+#: later save of its document: the step may need the file as saved there, or
+#: may close the document. A save to a new path (it renames the document) and
+#: a tool that takes no `document` (it picks its own documents, or runs a
+#: macro or API code) end such a run too.
+_ENDS_REPEATED_SAVES = frozenset(
+    {
+        "add_drawing_view",
+        "close_model",
+        "create_drawing_view",
+        "create_technical_drawing",
+        "edit_save_bodies",
+        "export_assembly_parts_stl",
+        "insert_component",
+        "insert_part",
+        "resplit_bodies",
+        "save_as",
+        "save_body_as_part",
+    }
+)
+
+#: The status of a save step ``skip_repeated_saves`` skipped.
+_SKIPPED = "skipped"
+
 #: The fields of a step in its long form; any other key is a short form's tool.
 _STEP_FIELDS = frozenset({"tool", "id", "arguments", "document"})
 
@@ -402,6 +432,7 @@ class WorkflowInput(CompatInput):
         workflow_name (str): A name for the run, used in its messages.
         steps (list[WorkflowStep]): The steps, run one after another.
         rollback_on_error (bool): Remove what the steps built when one fails.
+        skip_repeated_saves (bool): Skip a save that a later step makes again.
         detail (str): How much of each step's reply to return.
     """
 
@@ -425,16 +456,34 @@ class WorkflowInput(CompatInput):
             "steps added to the document that was active at the start"
         ),
     )
+    skip_repeated_saves: bool = Field(
+        default=False,
+        description=(
+            "Skip a save step when a later step saves the same document again. "
+            "A step that saves in place (save_file, save_part or save_assembly "
+            "without file_path) is skipped, with status 'skipped', when a later "
+            "step makes the same save (the same document and "
+            "overwrite_modified_references) and no step between them names a "
+            "different document, saves to a new path, opens, creates, "
+            "activates, closes, inserts, moves or copies documents, makes a "
+            "drawing or drawing view, exports an assembly's parts, uses Save "
+            "Bodies, or takes no `document` (a macro, for one). The last save "
+            "runs where it stands, so the file ends as it would without "
+            "skipping; if the workflow stops before that save, the skipped "
+            "saves were not made (the error's `data.skipped_saves`)"
+        ),
+    )
     detail: Literal["summary", "full"] = Field(
         default="summary",
         description=(
             "'summary': each step that worked gives its status, message, own "
             "warning and small facts (the scalar values of its reply and of each "
-            "object in it, such as `extrusion.name`, measurements with their "
-            "units, such as `mass_properties.volume`, and the checks "
-            "`measured_change`, `mesh_check` and `file_check`); 'full': each "
-            "step's whole reply, as `result`. A failed step always gives its "
-            "whole reply."
+            "object in it, such as `extrusion.name`, measurements, a value or a "
+            "point with its units, such as `mass_properties.volume`, and the "
+            "checks `measured_change`, `mesh_check` and `file_check`) and, for "
+            "a read step, its answer, such as `verify_model`'s `checks` or a "
+            "`list_*` tool's list; 'full': each step's whole reply, as "
+            "`result`. A failed step always gives its whole reply."
         ),
     )
 
@@ -758,6 +807,86 @@ def _problems_message(problems: list[str]) -> str:
     )
 
 
+def _in_place_save(planned: _PlannedStep) -> tuple[str | None, bool] | None:
+    """The save a step makes when it saves its document in place, else None.
+
+    The step's input is read through its tool's input model, as the tool
+    reads it, so ``file_path`` is the one the tool would use.
+
+    Returns:
+        tuple[str | None, bool] | None: The step's ``document`` (None: the
+        active one) and its ``overwrite_modified_references``. None for a
+        step that isn't a save, saves to a new path, or holds a ``$steps``
+        reference (what it saves isn't known before it runs).
+    """
+    if planned.tool not in _SAVE_TOOLS or _holds_reference(planned.call):
+        return None
+    model = input_model(planned.fn)
+    assert model is not None  # every save tool takes an input model
+    # Checked when the step was planned, so it validates.
+    save = model.model_validate(planned.call["arguments"])
+    if getattr(save, "file_path", None):
+        return None
+    confirmed = bool(getattr(save, "overwrite_modified_references", False))
+    return planned.call["document"], confirmed
+
+
+def _ends_save_run(planned: _PlannedStep, document: str | None) -> bool:
+    """Whether a step between two saves of ``document`` keeps both saves.
+
+    See :data:`_ENDS_REPEATED_SAVES`. A step that names another document
+    makes it the active one, so a later save that names none would save
+    that one; one that names the saves' own document changes nothing.
+    """
+    if planned.tool in _ENDS_REPEATED_SAVES or not _takes_document(planned.fn):
+        return True
+    if planned.tool in _SAVE_TOOLS and _in_place_save(planned) is None:
+        return True
+    named = planned.call["document"]
+    return named is not None and named != document
+
+
+def _repeated_saves(plan: list[_PlannedStep]) -> dict[int, int]:
+    """The save steps ``skip_repeated_saves`` skips, each with the step that saves for it.
+
+    A step that saves in place is skipped when a later step makes the same
+    save (:func:`_in_place_save`) and no step between them ends the run
+    (:func:`_ends_save_run`). Decided before any step runs.
+
+    Returns:
+        dict[int, int]: Each skipped step's index, and the index of the last
+        save of its run: the one that runs.
+    """
+    next_save: dict[int, int] = {}
+    for index, planned in enumerate(plan):
+        save = _in_place_save(planned)
+        if save is None:
+            continue
+        for later in range(index + 1, len(plan)):
+            if _in_place_save(plan[later]) == save:
+                next_save[index] = later
+                break
+            if _ends_save_run(plan[later], save[0]):
+                break
+    skipped: dict[int, int] = {}
+    for index in sorted(next_save, reverse=True):
+        saver = next_save[index]
+        skipped[index] = skipped.get(saver, saver)
+    return skipped
+
+
+def _skipped_reply(saved_by: int) -> dict[str, Any]:
+    """The reply of a save step ``skip_repeated_saves`` skipped."""
+    return {
+        "status": _SKIPPED,
+        "message": (
+            f"Not saved here: step {saved_by} saves this document again "
+            "(skip_repeated_saves)"
+        ),
+        "saved_by_step": saved_by,
+    }
+
+
 def _contents(value: Any) -> str:
     """What a reference found where its path stopped, for its message."""
     if isinstance(value, dict):
@@ -914,16 +1043,21 @@ _CHECK_BLOCKS = frozenset({"measured_change", "mesh_check", "file_check"})
 
 
 def _is_measure(value: Any) -> bool:
-    """Whether ``value`` is a measurement: scalars with their ``units``.
+    """Whether ``value`` is a measurement: a value or a point, with its ``units``.
 
-    ``{value, units}``, ``{x, y, z, units}``. ``get_mass_properties`` gives
-    its volume, mass and centre of mass this way inside ``mass_properties``,
-    and a summary step kept only ``principal_axes: null`` of it (MMPLA Lid,
-    2026-12-06).
+    ``{value, units}`` (extra scalars beside them, as in ``mass_at_density``,
+    stay) or ``{x, y, z, units}``, all scalars. ``get_mass_properties`` gives
+    its volume, surface area, mass and centre of mass this way inside
+    ``mass_properties``, and a summary step kept only ``principal_axes:
+    null`` of it (MMPLA Lid, 2026-12-06). Its ``moments_of_inertia``
+    (``Ixx`` ... ``Iyz`` with units) is neither, so a summary leaves out its
+    six long numbers: the main ones are what a workflow checks (MMPLA Base,
+    2026-12-15).
     """
     return (
         isinstance(value, dict)
         and "units" in value
+        and ("value" in value or {"x", "y", "z"} <= value.keys())
         and all(isinstance(item, _SCALARS) for item in value.values())
     )
 
@@ -937,6 +1071,55 @@ def _small_facts(mapping: dict[str, Any]) -> dict[str, Any]:
         or (key in _CHECK_BLOCKS and isinstance(value, dict))
         or _is_measure(value)
     }
+
+
+#: The answer of a read step whose small facts leave it out (a list, or an
+#: object inside one of the reply's objects): dotted paths in its reply that
+#: a summary keeps whole, at the same paths, so a step's summary still holds
+#: what it was run for (a list step gave only its count). A path the reply
+#: lacks is left out. A read step not listed keeps its answer in its small
+#: facts or its message (get_mass_properties, get_dimension,
+#: measure_entities, get_model_info, the clearance and thickness checks,
+#: volume_by_plane, list_drawing_views). The long lists come 50 at a time.
+_ANSWERS: dict[str, tuple[str, ...]] = {
+    "verify_model": ("checks", "measured.bounding_box_mm"),
+    "list_features": ("features",),
+    "list_bodies": ("data.bodies",),
+    "list_configurations": ("configurations",),
+    "list_components": ("components",),
+    "list_model_dimensions": ("data",),
+    "list_equations": ("data.equations",),
+    "list_open_documents": ("documents",),
+    "list_save_bodies": ("features",),
+    "list_references": ("data.references", "data.missing"),
+    "list_available_materials": ("data",),
+    "get_custom_properties": ("data.properties",),
+    "get_feature_definition": ("data.parameters", "data.dimensions"),
+    "get_selected_entities": ("entities",),
+    "get_sketch": ("sketch",),
+    "query_geometry": ("data.faces", "data.edges"),
+    "check_interference": ("data.top_pairs",),
+}
+
+
+def _keep_path(summary: dict[str, Any], reply: dict[str, Any], path: str) -> None:
+    """Put the value at dotted ``path`` in ``reply`` into ``summary``, at that path.
+
+    The summary's objects on the way are copied, never changed in place: a
+    check block in a summary is the reply's own object.
+    """
+    *parents, last = path.split(".")
+    source: Any = reply
+    for key in parents:
+        source = source.get(key) if isinstance(source, dict) else None
+    if not isinstance(source, dict) or last not in source:
+        return
+    target = summary
+    for key in parents:
+        inner = target.get(key)
+        target[key] = dict(inner) if isinstance(inner, dict) else {}
+        target = target[key]
+    target[last] = source[last]
 
 
 #: The key under which every ``delete_feature`` step's dependents are listed,
@@ -956,14 +1139,18 @@ def _deleted_with_dependents(
 
 
 def _summary(
-    entry: dict[str, Any], reply: dict[str, Any], warning: str | None = None
+    entry: dict[str, Any],
+    reply: dict[str, Any],
+    warning: str | None = None,
+    answer: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """A successful step's entry with its reply's small facts and its own warning.
 
     The scalars of each object in the reply are kept too (``data``, or a
     tool's own key such as ``extrusion``), so the name of what a step made
     is still there: ``extrusion.name``, ``fillet.name``; so are the check
-    blocks (:data:`_CHECK_BLOCKS`). The reply's warning is replaced by
+    blocks (:data:`_CHECK_BLOCKS`), and the ``answer`` paths of a read step
+    (:data:`_ANSWERS`), whole. The reply's warning is replaced by
     ``warning``, the step's own (None: left out), since its tool's
     support-level warning is listed once in the workflow's ``warnings``.
     """
@@ -981,7 +1168,10 @@ def _summary(
         for small in [_small_facts(value)]
         if small
     }
-    return {**entry, **facts, **objects}
+    summary = {**entry, **facts, **objects}
+    for path in answer:
+        _keep_path(summary, reply, path)
+    return summary
 
 
 def _warning_parts(tool: str, warning: Any) -> list[str]:
@@ -1322,20 +1512,21 @@ End Sub
         wrapper. A step's `document` runs it on another open document.
         `"$steps.<i>.<path>"` takes a value from step i's reply (i: its index or
         `id`), e.g. `"$steps.3.fillet.name"`. Every step's arguments are checked
-        before any step runs. At most 200 steps (split more into calls run in
-        order). With `rollback_on_error`, a failing step makes it delete the
-        features and sketches the earlier steps added. The last `export_image`
-        picture comes back in the reply. Needs: whatever the steps need. Changes:
-        whatever the steps change. Returns: `steps` (each one's `status`,
-        `message`, own `warning` and small facts; with `detail: "full"`, its whole
-        `result`), `completed`, `warnings` (each once, with its steps) and
-        `execution_time`; on a failure, an error whose `data` has those (the
-        failed step in full), `failed_step` and `rolled_back`.
+        before any step runs. At most 200 steps; split more into calls. With
+        `rollback_on_error`, a failing step makes it delete the features and
+        sketches the earlier steps added. The last `export_image` picture comes
+        back in the reply. Needs: whatever the steps need. Changes: whatever
+        the steps change. Returns: `steps` (each one's `status`, `message`, own
+        `warning`, small facts and a read step's answer; with `detail:
+        "full"`, its whole `result`), `completed`, `warnings` (each once, with
+        its steps) and `execution_time`; on a failure, an error whose `data`
+        has those (the failed step in full), `failed_step` and `rolled_back`.
 
         Args:
             input_data: The workflow. `steps` (1 to 200) is required;
-                `workflow_name`, `rollback_on_error` (off) and `detail`
-                ("summary") have defaults.
+                `workflow_name`, `rollback_on_error` (off),
+                `skip_repeated_saves` (off) and `detail` ("summary") have
+                defaults.
             ctx: The MCP request: progress before each step (once before a
                 run of sketch-entity steps drawn together), and the pictures
                 go back only to a call that came over MCP.
@@ -1362,6 +1553,8 @@ End Sub
                 plan.append(planned_step)
         if problems:
             raise InvalidInputError(_problems_message(problems))
+        # Each skipped save step, and the step that saves its document later.
+        repeats = _repeated_saves(plan) if input_data.skip_repeated_saves else {}
 
         name = input_data.workflow_name
         document = await _document() if input_data.rollback_on_error else None
@@ -1449,14 +1642,16 @@ End Sub
                 message=reply.get("message"),
             )
             failed = reply.get("status") == "error"
+            # A skipped save ran nothing: no document was made active.
+            skipped = reply.get("status") == _SKIPPED
             if failed or input_data.detail == "full":
                 entry["result"] = reply
             else:
-                entry = _summary(entry, reply, own)
+                entry = _summary(entry, reply, own, _ANSWERS.get(planned.tool, ()))
             done.append(entry)
             summaries.finish_step(
-                keeps_solids=planned.tool in _KEEPS_SOLIDS,
-                valid=not failed and planned.call["document"] is None,
+                keeps_solids=skipped or planned.tool in _KEEPS_SOLIDS,
+                valid=not failed and (skipped or planned.call["document"] is None),
             )
             if failed:
                 data: dict[str, Any] = {
@@ -1470,6 +1665,10 @@ End Sub
                     ),
                     "warnings": listed_warnings(),
                 }
+                # Saves left to a step that never ran (or is this one).
+                unmade = sorted(i for i, by in repeats.items() if i < index <= by)
+                if unmade:
+                    data["skipped_saves"] = unmade
                 raise ToolOperationError(
                     f"Workflow '{name}' stopped at step {index + 1} of "
                     f"{total} ({planned.tool}): {reply.get('message')}",
@@ -1515,6 +1714,12 @@ End Sub
                             "warnings": listed_warnings(),
                         },
                     )
+                if index in repeats:
+                    # A later step makes this save: nothing runs here.
+                    await record(index, _skipped_reply(repeats[index]), {})
+                    index += 1
+                    alone = False
+                    continue
                 # Consecutive sketch-entity steps drawn in one SolidWorks
                 # operation pay one settle gap, not one each (1,433 gaps in
                 # the speed sample).
@@ -1546,10 +1751,13 @@ End Sub
         for index, _picture, note in sent:
             if note is not None:
                 seen_warnings.setdefault(note, []).append(index)
+        message = f"Workflow '{name}' ran all {len(done)} steps"
+        if repeats:
+            message += f", skipping {len(repeats)} repeated save(s)"
         return with_content(
             {
                 "status": "success",
-                "message": f"Workflow '{name}' ran all {len(done)} steps",
+                "message": message,
                 "steps": done,
                 "completed": len(done),
                 "warnings": listed_warnings(),

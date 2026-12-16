@@ -767,14 +767,30 @@ def test_a_summary_keeps_check_blocks_and_the_steps_own_warning() -> None:
 
 
 def test_a_summary_keeps_measurements_with_their_units() -> None:
-    """A mass-properties step kept only ``principal_axes`` (MMPLA, 2026-12-06)."""
+    """A mass-properties step kept only ``principal_axes`` (MMPLA, 2026-12-06).
+
+    A measurement is a value or a point with its units; the six moments of
+    inertia are neither, and a summary leaves them out (MMPLA Base,
+    2026-12-15: the main numbers are what a workflow checks).
+    """
+    at_density = {
+        "value": 0.03,
+        "units": "kg",
+        "density_g_cm3": 1.2,
+        "from": "the measured volume times density_g_cm3",
+    }
     reply = {
         "status": "success",
         "message": "Mass properties calculated successfully",
         "mass_properties": {
             "volume": {"value": 1234.5, "units": "mm³"},
             "center_of_mass": {"x": 1.0, "y": 2.0, "z": 3.0, "units": "mm"},
+            "moments_of_inertia": {
+                **dict.fromkeys(("Ixx", "Iyy", "Izz", "Ixy", "Ixz", "Iyz"), 1.5),
+                "units": "kg·mm²",
+            },
             "principal_axes": None,
+            "mass_at_density": at_density,
             "rows": {"a": [1, 2]},
             "unitless": {"value": 1.0},
         },
@@ -786,6 +802,7 @@ def test_a_summary_keeps_measurements_with_their_units() -> None:
         "volume": {"value": 1234.5, "units": "mm³"},
         "center_of_mass": {"x": 1.0, "y": 2.0, "z": 3.0, "units": "mm"},
         "principal_axes": None,
+        "mass_at_density": at_density,
     }
 
 
@@ -809,6 +826,9 @@ async def test_a_mass_properties_step_keeps_its_volume(mock_config: Any) -> None
     assert measured["volume"]["units"] == "mm³"
     assert isinstance(measured["volume"]["value"], float)
     assert measured["mass"]["units"] == "kg"
+    assert measured["surface_area"]["units"] == "mm²"
+    assert set(measured["center_of_mass"]) == {"x", "y", "z", "units"}
+    assert "moments_of_inertia" not in measured
 
 
 async def test_a_steps_own_warning_stays_in_its_summary(part: Any) -> None:

@@ -103,9 +103,15 @@ Consecutive sketch-entity steps (`add_line`, `add_circle`, `add_rectangle`,
 `add_arc`, `add_centerline`) are drawn in one SolidWorks operation. It stops at the first failed step and reports that step's
 `error_type` and `hint`; the error's `data.steps` shows what ran. With
 `rollback_on_error` it then deletes the features and sketches the earlier
-steps added. Each step's entry is a summary (status, message, its own
+steps added. With `skip_repeated_saves`, a save step is skipped when a
+later step saves the same document again with only modelling steps
+between, so a long build writes its file once (a big part's save takes
+seconds). Each step's entry is a summary (status, message, its own
 warning, small facts and checks such as `measured_change` and an export's
-file and mesh checks; `detail: "full"` gives whole replies), and `warnings` lists
+file and mesh checks, and a read step's answer: the volume, area, mass
+and centre of mass of `get_mass_properties`, the checks of
+`verify_model`, a list tool's list; `detail: "full"` gives whole
+replies), and `warnings` lists
 each warning once. Read them, including each feature's
 `measured_change`, before the next call. The last `export_image` picture
 comes back in the reply (`export_image` alone returns its picture too), so
@@ -124,6 +130,8 @@ Worked sequences for parts, assemblies and drawings:
 - Find edges with `query_geometry` before `select_edges`, so the rules hit
   the first time.
 - Call `verify_model` once, at the end, with every value you expect.
+- A read step in a workflow (`get_mass_properties`, `verify_model`, a
+  list) keeps its answer in the summary: read it there, not in a new call.
 - Long lists (`list_features`, `get_sketch` segments, `list_components`)
   come 50 at a time with `truncated` and `next_offset`; filter (`types`,
   `last`) before paging with `offset`.
