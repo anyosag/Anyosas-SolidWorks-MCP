@@ -16,6 +16,8 @@ from .fake_threads import Adapter, FakeApp, block_with_hole, rod_part
 TAP = r"C:\ProgramData\Thread Profiles\Metric Tap.sldlfp"
 DIE = r"C:\ProgramData\Thread Profiles\Metric Die.sldlfp"
 LIBRARY = ["M3x0.5", "M3x0.35", "M10x1.5", "M10x1.25", "M10x1.0", "M30x1.0", "M30x3.5"]
+#: The real reader, kept before ``_no_rebuild_issues`` stubs it.
+_COLLECT = rebuild_inspector.collect_rebuild_issues
 
 
 class _Harness(SolidWorksThreadsMixin, Adapter):
@@ -34,6 +36,12 @@ def _adapter(part: Any, sizes: list[str] | None = None) -> _Harness:
 @pytest.fixture(autouse=True)
 def _no_rebuild_issues(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rebuild_inspector, "collect_rebuild_issues", lambda _a, _m: [])
+
+
+@pytest.fixture
+def whats_wrong(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read the fake part's ``GetWhatsWrong`` through the real inspector."""
+    monkeypatch.setattr(rebuild_inspector, "collect_rebuild_issues", _COLLECT)
 
 
 # ---- pure helpers ----------------------------------------------------------
@@ -215,7 +223,7 @@ async def test_an_external_thread_on_a_rod() -> None:
     assert (sent.ThreadMethod, sent.EndCondition, sent.RightHanded) == (0, 0, True)
     assert sent.BlindDepth == pytest.approx(0.02)
     assert sent.DiameterOverride is False
-    assert part.rebuilds == 1
+    assert part.rebuilds == ["EditRebuild3"]
     assert data["profile"] == {
         "library_size": "M10x1.5",
         "borrowed": False,
@@ -226,6 +234,41 @@ async def test_an_external_thread_on_a_rod() -> None:
         "range_mm": [20.0, 40.0],
         "edge_at_mm": 40.0,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("whats_wrong")
+@pytest.mark.parametrize(
+    ("code", "failing"), [(0, []), (1, [("Thread1", "swFeatureErrorUnknown")])]
+)
+async def test_a_thread_that_fails_is_reported_without_a_full_rebuild(
+    code: int, failing: list[tuple[str, str]]
+) -> None:
+    part = rod_part()
+    part.thread_error = code
+
+    result = await _adapter(part).create_thread("M10x1.5", [5, 0, 40], 20)
+
+    assert result.is_success, result.error
+    named = [(f["feature"], f["code_name"]) for f in result.data["failing_features"]]
+    assert named == failing
+    assert part.rebuilds == ["EditRebuild3"]
+    boss, thread = part.features
+    assert (boss.rebuilt, thread.rebuilt) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_the_edge_index_read_before_the_thread_is_not_kept() -> None:
+    from solidworks_mcp.adapters.solidworks import edge_index
+
+    part = rod_part()
+    part.GetUpdateStamp = lambda: 7  # type: ignore[method-assign]
+    adapter = _adapter(part)
+
+    result = await adapter.create_thread("M10x1.5", [5, 0, 40], 20)
+
+    assert result.is_success, result.error
+    assert not edge_index.index_for(adapter).reused
 
 
 @pytest.mark.asyncio

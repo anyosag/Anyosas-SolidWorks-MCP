@@ -19,7 +19,8 @@ helical groove that prints, unlike a cosmetic thread. The order of
 6. check the edge's diameter: the nominal diameter outside, the ISO basic
    minor diameter inside, because SolidWorks shifts an internal thread with
    its hole;
-7. set the definition and ``CreateFeature``; then ``ForceRebuild3`` and the
+7. set the definition and ``CreateFeature``; then ``EditRebuild3``
+   (:func:`rebuild_changed`, not a forced rebuild of the whole part) and the
    failing features.
 
 What the type library and the API help (SOLIDWORKS 2026 SP4.1) say:
@@ -648,6 +649,32 @@ def remove_extra(adapter: Any, model: Any, count_before: int | None) -> None:
     delete_features(adapter, model, [f for f in extra if f is not None])
 
 
+def rebuild_changed(adapter: Any, model: Any) -> None:
+    """Rebuild what a new feature left out of date (``EditRebuild3``), not every feature.
+
+    ``ForceRebuild3(False)`` rebuilt the whole part after each thread and
+    hole step, though the new feature is all that changed: on a heavy part
+    (MMPLA_Base_v38, 1,778 filleted wells, 2026-12-15) a workflow of four
+    threads, a rebuild and a save took over 10 minutes. ``CreateFeature`` and
+    ``HoleWizard5`` build their feature, as the other feature calls do (the
+    feature tools read the volume right after them, with no rebuild), so
+    what is read after this should be what a forced rebuild gave. A feature
+    that fails is flagged when it is built, and ``failing_features`` reads
+    ``GetWhatsWrong``, which is current without a forced rebuild (right after
+    ``EditRollback`` too, pitfall #55). Not yet confirmed live for threads
+    and holes. ``rebuild_model`` is still a forced rebuild of the whole part.
+
+    The edge index kept on the adapter is dropped: it is keyed on the update
+    stamp, which ``ForceRebuild3`` always moved, and the faces it holds are
+    the ones from before the feature.
+    """
+    from .edge_index import forget
+
+    forget(adapter)
+    _flag(adapter, model, "EditRebuild3")
+    _attempt(adapter, lambda: adapter._get_attr_or_call(model, "EditRebuild3"))
+
+
 def make_thread(
     adapter: Any,
     size: str,
@@ -730,8 +757,7 @@ def make_thread(
             f"nothing). Is there {float(length_mm):g} mm of material behind "
             "the edge, along the thread's axis?"
         )
-    _flag(adapter, model, "ForceRebuild3")
-    _attempt(adapter, lambda: model.ForceRebuild3(False))
+    rebuild_changed(adapter, model)
     name = _attempt(adapter, lambda: feature.Name)
     return {
         "feature": str(name) if name else None,

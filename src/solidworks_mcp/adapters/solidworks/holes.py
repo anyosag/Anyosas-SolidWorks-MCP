@@ -19,11 +19,13 @@ metric hole on a flat face, from a standard size, in this order:
    there keeps the hole, with ``fully_defined`` false and a ``warning``;
 8. for ``thread: "modeled"``, a modeled internal thread from the hole's mouth
    (``threads.make_thread``);
-9. ``ForceRebuild3`` and the failing features.
+9. ``EditRebuild3`` and the failing features.
 
 A failure after step 5 deletes the hole (its sketches and thread with it),
 rebuilds, and checks that the feature count and the volume are as they were
-(D10).
+(D10). Every rebuild here is ``threads.rebuild_changed``: what the hole left
+out of date, not the whole part. A forced rebuild pays for every feature of
+the part again, and a modeled tapped hole made up to four of them.
 
 The sizes come from SolidWorks' tables: this module holds the enum values
 and the value vectors, and no size table (D5).
@@ -607,8 +609,7 @@ def pin_position(
         _flag(adapter, manager, "InsertSketch")
         _attempt(adapter, lambda: manager.InsertSketch(True))
         clear_selection(adapter, model)
-    _flag(adapter, model, "ForceRebuild3")
-    _attempt(adapter, lambda: model.ForceRebuild3(False))
+    threads.rebuild_changed(adapter, model)
     status = constrained_status(adapter, sketch)
     return {
         "sketch": str(_attempt(adapter, lambda: sub.Name) or ""),
@@ -718,8 +719,7 @@ def remove_hole(
         )
     clear_selection(adapter, model)
     threads.remove_extra(adapter, model, count_before)
-    _flag(adapter, model, "ForceRebuild3")
-    _attempt(adapter, lambda: model.ForceRebuild3(False))
+    threads.rebuild_changed(adapter, model)
     left = []
     count = feature_count(adapter, model)
     if count_before is not None and count is not None and count != count_before:
@@ -799,8 +799,7 @@ def make_hole(
         limits.check("reading the hole's sizes")
         block = hole_block(request, read_sizes(adapter, feature))
         if request["kind"] == "tapped" and block.get("tap_drill_diameter_mm") is None:
-            _flag(adapter, model, "ForceRebuild3")
-            _attempt(adapter, lambda: model.ForceRebuild3(False))
+            threads.rebuild_changed(adapter, model)
             block["tap_drill_diameter_mm"] = mouth_diameter(
                 adapter, face_point, face.normal
             )
@@ -851,8 +850,7 @@ def make_hole(
             else RuntimeError
         )
         raise kind_of(f"{str(exc).rstrip('.')}.{after}") from exc
-    _flag(adapter, model, "ForceRebuild3")
-    _attempt(adapter, lambda: model.ForceRebuild3(False))
+    threads.rebuild_changed(adapter, model)
     reply: dict[str, Any] = {
         "feature": str(_attempt(adapter, lambda: feature.Name) or ""),
         "hole": block,
