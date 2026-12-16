@@ -250,8 +250,27 @@ def test_the_runner_script_quotes_its_paths() -> None:
     assert "it''s'" in script
     assert str(ASSEMBLIES.sldworks) + "|" + str(ASSEMBLIES.swconst) in script
     assert script.rstrip().endswith("exit $code")
-    assert "$true)" in script
-    assert "$false)" in api_snippets.runner_script(Path("C:/w"), ASSEMBLIES, False)
+    assert "$true, 0)" in script
+    assert "$false, 0)" in api_snippets.runner_script(Path("C:/w"), ASSEMBLIES, False)
+
+
+def test_the_runner_script_names_the_solidworks_to_attach_to() -> None:
+    script = api_snippets.runner_script(Path("C:/w"), ASSEMBLIES, False, 43888)
+
+    assert "$false, 43888)" in script
+    assert "$false, 0)" in api_snippets.runner_script(
+        Path("C:/w"), ASSEMBLIES, False, -1
+    )
+
+
+def test_the_host_attaches_by_process_id_when_it_has_one() -> None:
+    """``Attach`` walks the ROT for ``SolidWorks_PID_<pid>``; 0 uses GetActiveObject."""
+    host = api_snippets.HOST_SOURCE
+
+    assert '"SolidWorks_PID_" + solidworksPid' in host
+    assert 'Marshal.GetActiveObject("SldWorks.Application")' in host
+    assert "app = Attach(solidworksPid);" in host
+    assert "bool compileOnly, int solidworksPid)" in host
 
 
 def test_killing_a_tree_uses_taskkill(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -461,6 +480,20 @@ def test_no_running_solidworks_reads_as_unavailable() -> None:
     message = failure_message(outcome)
 
     assert message.startswith("SolidWorks is not running")
+    assert "no running SolidWorks to attach to" in message
+    assert ErrorClassifier().classify(message).error_type == "solidworks_unavailable"
+
+
+def test_the_server_s_own_solidworks_gone_reads_as_unavailable() -> None:
+    outcome = {
+        "stage": "attach",
+        "solidworks_pid": 43888,
+        "exception": {"type": "COMException", "message": "x", "hresult": "0x800401E3"},
+    }
+
+    message = failure_message(outcome)
+
+    assert "no SolidWorks process 43888 (the one this server drives)" in message
     assert ErrorClassifier().classify(message).error_type == "solidworks_unavailable"
 
 

@@ -168,6 +168,13 @@ updated 2026-04-24.
   running, and the next call works. Documents from before are gone. With no
   SolidWorks running, calls return `solidworks_unavailable` until the user
   starts it.
+- **A server bound to one SolidWorks** (`SOLIDWORKS_MCP_SOLIDWORKS_PID` set
+  to a process id or `auto`, #16) never reconnects to another: it could be
+  another agent's. Once its SolidWorks has exited, every call returns
+  `solidworks_unavailable` naming that process. Restart the server
+  (`reload_mcp_server`, or reconnect it in the client); with `auto` it then
+  binds a free SolidWorks, with a process id the setting must first name
+  the new one.
 - **If it still fails:** compare MCP server start time (Claude `main.log` →
   `Launching MCP Server: solidworks`) to current `SLDWORKS.exe` start time,
   and restart Claude Desktop (respawns MCP server, which grabs a fresh SW
@@ -286,9 +293,13 @@ updated 2026-04-24.
   may have left `WS_EX_NOACTIVATE` on the frame. Restart the server (connect
   clears it) or call `set_solidworks_window restore`.
 - **Check:** `SOLIDWORKS_MCP_KEEP_MINIMIZED` isn't `0`; the server connected
-  to the SolidWorks you minimized (it binds to the window of the instance it
-  connected to, through `IFrame.GetHWnd`, so with two SolidWorks running it can
-  be the other one).
+  to the SolidWorks you minimized. It binds to the window of the instance it
+  connected to, through `IFrame.GetHWnd`, so with two SolidWorks running it
+  keeps its own minimized and never touches the other; the keeper, the
+  dialog watchdog and the busy check all follow that window's process.
+  Which instance a server connects to is set by
+  `SOLIDWORKS_MCP_SOLIDWORKS_PID` (#16); unset, it is whichever
+  `GetActiveObject` finds, which can be the other one.
 - **Agents:** `set_solidworks_window` minimizes or restores it.
 
 ### 15. A tool returns `solidworks_dialog` or `confirmation_required`
@@ -323,6 +334,27 @@ updated 2026-04-24.
   `document` (every document tool takes one; `tools/target_document.py`) is
   switched to it first, so it doesn't fail. Give each client its own
   SolidWorks where you can.
+- **Each client its own SolidWorks:** start a second SolidWorks and set
+  `SOLIDWORKS_MCP_SOLIDWORKS_PID` in the server's `env`
+  (`adapters/solidworks/instances.py`). Every SolidWorks registers itself in
+  the running object table as `SolidWorks_PID_<pid>`; `GetActiveObject`
+  finds only one of them, so unset, every server binds the same SolidWorks.
+  - `auto`: a running SolidWorks no other live server is bound to, the one
+    started first when several are free. Servers write the SolidWorks they
+    are bound to in their session file at connect, and pick under
+    `choosing.lock` in the sessions folder, so two starting together take
+    two. A server the hot-reload relay starts in place of another (same
+    `SOLIDWORKS_MCP_RELAY_PID`) keeps its predecessor's SolidWorks. With none
+    free, calls return `solidworks_unavailable` listing which server holds
+    which SolidWorks; start another SolidWorks and retry.
+  - A process id (`SLDWORKS.exe` in Task Manager, Details): that SolidWorks
+    only; a new one after a restart needs the setting changed.
+  - Either way the server never starts SolidWorks and never moves to
+    another one (#3), and `run_api_snippet` attaches to the same
+    SolidWorks by its process id. Servers still on older code write no
+    session file until they work on a document, so restart them all.
+    Setup: `docs/getting-started/claude-code-setup.md` ("Two agents, two
+    SolidWorks"); live check: `docs/agents/live-test-plan-two-solidworks.md`.
 - **Two clients on the same document** don't see each other this way. Each
   server writes its document to `%LOCALAPPDATA%\solidworks_mcp\sessions\<pid>.json`
   (`SOLIDWORKS_MCP_SESSION_DIR` overrides; `adapters/solidworks/sessions.py`),

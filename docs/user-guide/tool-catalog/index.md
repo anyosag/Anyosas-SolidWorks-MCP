@@ -61,7 +61,7 @@ says what kind of failure it was; `hint` is the next step to take:
 | `no_active_sketch` | The tool needs an open sketch and there is none |
 | `wrong_document_type` | The active document is the wrong kind (e.g. a part where a drawing is needed) |
 | `not_found` | A named feature, document, view, file, face or edge does not exist |
-| `solidworks_unavailable` | SolidWorks was closed or crashed (RPC disconnect); the next call after it is started reconnects |
+| `solidworks_unavailable` | SolidWorks was closed or crashed (RPC disconnect); the next call after it is started reconnects. A server bound to one SolidWorks by `SOLIDWORKS_MCP_SOLIDWORKS_PID` names the process and never moves to another |
 | `solidworks_reconnected` | SolidWorks restarted and the server reconnected to it; the call did nothing and earlier documents are gone |
 | `active_document_changed` | Someone else switched the active document since the last call; nothing was done until `activate_document` picks one |
 | `solidworks_busy` | SolidWorks didn't answer for `SOLIDWORKS_MCP_BUSY_WAIT_SECONDS`; nothing was run, retry once it is free |

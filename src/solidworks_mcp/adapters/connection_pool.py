@@ -1755,6 +1755,15 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
         notices = [adapter.take_document_notice() for adapter in self.pool]
         return next((notice for notice in notices if notice), None)
 
+    def connection_problem(self) -> str | None:
+        """The first pooled adapter's reason for not being connected, if any.
+
+        Returns:
+            str | None: The reason, or None.
+        """
+        problems = (adapter.connection_problem() for adapter in self.pool)
+        return next((problem for problem in problems if problem), None)
+
     # Assembly operations
 
     async def insert_component(

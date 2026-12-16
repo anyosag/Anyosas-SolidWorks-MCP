@@ -23,11 +23,19 @@ PART = ("c:\\work\\bracket.sldprt", "bracket.SLDPRT")
 
 
 def _register(
-    directory: Path, pid: int, alive: set[int] | None = None
+    directory: Path,
+    pid: int,
+    alive: set[int] | None = None,
+    relay: int = 0,
+    clock: float = 5.0,
 ) -> SessionRegister:
     living = {pid} if alive is None else alive
     return SessionRegister(
-        directory, pid=pid, alive=lambda p: p in living, clock=lambda: 5.0
+        directory,
+        pid=pid,
+        alive=lambda p: p in living,
+        clock=lambda: clock,
+        relay=relay,
     )
 
 
@@ -51,6 +59,7 @@ def test_a_server_records_its_document(tmp_path: Path) -> None:
         "path": PART[0],
         "title": PART[1],
         "updated": 5.0,
+        "relay": 0,
     }
     register.record(SW, None)
     assert json.loads((tmp_path / "11.json").read_text())["title"] == ""
@@ -123,6 +132,155 @@ def test_documents_match_by_path_else_title(
     entry: dict[str, Any], key: tuple[str, str], same: bool
 ) -> None:
     assert same_document(entry, key) is same
+
+
+@pytest.mark.parametrize(
+    ("env", "relay"),
+    [
+        ({}, 0),
+        ({"SOLIDWORKS_MCP_RELAY_PID": " 7 "}, 7),
+        ({"SOLIDWORKS_MCP_RELAY_PID": "x"}, 0),
+    ],
+)
+def test_the_relay_a_server_runs_under(env: dict[str, str], relay: int) -> None:
+    assert sessions.relay_pid(env) == relay
+
+
+def test_a_register_reads_its_relay_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOLIDWORKS_MCP_RELAY_PID", "7")
+    register = SessionRegister(tmp_path, pid=11)
+
+    register.record(SW, None)
+
+    assert register.relay == 7
+    assert json.loads((tmp_path / "11.json").read_text())["relay"] == 7
+
+
+def test_the_server_a_hot_reload_replaces_is_not_another(tmp_path: Path) -> None:
+    alive = {11, 22}
+    _register(tmp_path, 22, alive, relay=7).record(SW, PART)
+
+    assert _register(tmp_path, 11, alive, relay=7).others_on(SW, PART) == []
+    assert len(_register(tmp_path, 11, alive, relay=8).others_on(SW, PART)) == 1
+
+
+def test_claims_name_the_solidworks_other_live_servers_have(tmp_path: Path) -> None:
+    alive = {11, 22, 33, 44, 55}
+    _register(tmp_path, 22, alive).record(SW, PART)
+    _register(tmp_path, 33, alive).record(SW, None)
+    _register(tmp_path, 44, alive).record(1234, None)
+    _register(tmp_path, 55, alive).record(0, None)  # window never found
+    _register(tmp_path, 66, alive).record(4321, None)  # exited
+    me = _register(tmp_path, 11, alive)
+    me.record(777, None)
+
+    assert me.claims() == {SW: [22, 33], 1234: [44]}
+    assert not (tmp_path / "66.json").exists()
+
+
+def test_claims_leave_out_this_server_s_own_relay(tmp_path: Path) -> None:
+    alive = {11, 22, 33}
+    _register(tmp_path, 22, alive, relay=7).record(SW, None)
+    _register(tmp_path, 33, alive, relay=8).record(1234, None)
+
+    assert _register(tmp_path, 11, alive, relay=7).claims() == {1234: [33]}
+    assert _register(tmp_path, 11, alive).claims() == {SW: [22], 1234: [33]}
+
+
+def test_a_new_server_inherits_its_relay_s_latest_solidworks(tmp_path: Path) -> None:
+    alive = {11, 22}
+    _register(tmp_path, 22, alive, relay=7, clock=5.0).record(SW, None)
+    _register(tmp_path, 33, alive, relay=7, clock=9.0).record(1234, None)  # exited
+    _register(tmp_path, 44, alive, relay=7, clock=8.0).record(0, None)
+    _register(tmp_path, 55, alive, relay=8, clock=10.0).record(4321, None)
+    (tmp_path / "junk.json").write_text("{not json")
+    (tmp_path / "list.json").write_text("[7]")
+    (tmp_path / "late.json").write_text(
+        json.dumps({"pid": 66, "relay": 7, "solidworks_pid": 99, "updated": "late"})
+    )
+    me = _register(tmp_path, 11, alive, relay=7, clock=11.0)
+    me.record(5555, None)  # its own file doesn't count
+
+    assert me.inherited() == 1234
+    assert _register(tmp_path, 11, alive).inherited() == 0  # no relay
+
+
+def test_the_lock_is_held_while_choosing_and_let_go_after(tmp_path: Path) -> None:
+    lock = tmp_path / "sessions" / "choosing.lock"
+    register = _register(tmp_path / "sessions", 11)
+
+    with register.choosing() as held:
+        assert held is True
+        assert lock.read_text() == "11"
+
+    assert not lock.exists()
+
+
+def test_a_lock_another_server_holds_is_waited_for_then_gone_without(
+    tmp_path: Path,
+) -> None:
+    lock = tmp_path / "choosing.lock"
+    lock.write_text("22")
+    waits: list[float] = []
+    register = _register(tmp_path, 11, {11, 22})
+
+    with register.choosing(attempts=3, interval=0.5, sleep=waits.append) as held:
+        assert held is False
+
+    assert waits == [0.5, 0.5, 0.5]
+    assert lock.read_text() == "22"  # not its lock to delete
+
+
+def test_a_lock_being_written_is_not_taken_over(tmp_path: Path) -> None:
+    (tmp_path / "choosing.lock").write_text("")
+    waits: list[float] = []
+
+    with _register(tmp_path, 11).choosing(attempts=2, sleep=waits.append) as held:
+        assert held is False
+
+    assert len(waits) == 2
+
+
+def test_the_lock_of_a_server_that_exited_is_taken_over(tmp_path: Path) -> None:
+    lock = tmp_path / "choosing.lock"
+    lock.write_text("22")
+    waits: list[float] = []
+
+    with _register(tmp_path, 11).choosing(sleep=waits.append) as held:
+        assert held is True
+        assert lock.read_text() == "11"
+
+    assert waits == []
+    assert not lock.exists()
+
+
+def test_where_no_lock_can_be_made_the_choice_goes_on_without(tmp_path: Path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("not a directory")
+    waits: list[float] = []
+
+    with _register(blocker, 11).choosing(sleep=waits.append) as held:
+        assert held is False
+
+    assert waits == []
+    assert blocker.read_text() == "not a directory"
+
+
+def test_a_lock_that_cannot_be_opened_is_gone_without(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied(*_args: object) -> int:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(sessions.os, "open", denied)
+    waits: list[float] = []
+
+    with _register(tmp_path, 11).choosing(sleep=waits.append) as held:
+        assert held is False
+
+    assert waits == []
 
 
 def test_the_notice_names_the_other_servers() -> None:

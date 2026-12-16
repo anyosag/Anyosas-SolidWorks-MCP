@@ -1973,6 +1973,14 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
         """
         return self.adapter.take_document_notice()
 
+    def connection_problem(self) -> str | None:
+        """Why the wrapped adapter isn't connected (no breaker: no COM).
+
+        Returns:
+            str | None: The reason, or None.
+        """
+        return self.adapter.connection_problem()
+
     # Assembly operations
 
     async def insert_component(

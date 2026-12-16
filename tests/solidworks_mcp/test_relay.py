@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import threading
 import time
@@ -545,6 +546,21 @@ def test_snapshot_skips_files_that_vanish(tmp_path, monkeypatch):
 def test_the_server_child_does_not_inherit_the_hot_reload_setting(monkeypatch):
     monkeypatch.setenv("SOLIDWORKS_MCP_HOT_RELOAD", "1")
     code = "import os, sys; sys.exit(7 if 'SOLIDWORKS_MCP_HOT_RELOAD' in os.environ else 0)"
+    child = relay_module._Child([sys.executable, "-c", code], 1)
+    assert child.process.wait(30) == 0
+
+
+def test_each_server_child_is_told_its_relay(monkeypatch):
+    """Its servers are one session: an ``auto`` server keeps the old one's SolidWorks."""
+    monkeypatch.setenv("SOLIDWORKS_MCP_HOT_RELOAD", "1")
+    monkeypatch.setenv("SOLIDWORKS_MCP_SOLIDWORKS_PID", "auto")
+
+    env = relay_module.child_environment()
+
+    assert env["SOLIDWORKS_MCP_RELAY_PID"] == str(os.getpid())
+    assert env["SOLIDWORKS_MCP_SOLIDWORKS_PID"] == "auto"
+    assert "SOLIDWORKS_MCP_HOT_RELOAD" not in env
+    code = f"import os, sys; sys.exit(0 if os.environ.get('SOLIDWORKS_MCP_RELAY_PID') == '{os.getpid()}' else 7)"
     child = relay_module._Child([sys.executable, "-c", code], 1)
     assert child.process.wait(30) == 0
 

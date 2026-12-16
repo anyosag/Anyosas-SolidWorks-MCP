@@ -1521,7 +1521,8 @@ class SolidWorksAdapter(ABC):
         """Compile a C# snippet against the SolidWorks API and run it on the running SolidWorks.
 
         See ``solidworks.api_snippets``: the snippet runs in its own Windows
-        PowerShell process, attached with ``GetActiveObject``.
+        PowerShell process, attached with ``GetActiveObject``, or by process id
+        to the SolidWorks ``SOLIDWORKS_MCP_SOLIDWORKS_PID`` bound the server to.
 
         Args:
             code (str): The snippet: classes declaring
@@ -2737,6 +2738,18 @@ class SolidWorksAdapter(ABC):
 
         Returns:
             str | None: The warning, or None (this default: never one).
+        """
+        return None
+
+    def connection_problem(self) -> str | None:
+        """Why the adapter isn't connected, when it knows a reason worth telling.
+
+        The tool boundary puts it in replies that fail for want of a
+        connection (``SOLIDWORKS_MCP_SOLIDWORKS_PID`` names a SolidWorks that
+        isn't running, say).
+
+        Returns:
+            str | None: The reason, or None (this default: never one).
         """
         return None
 

@@ -106,6 +106,20 @@ def snapshot(folder: Path) -> dict[str, tuple[float, int]]:
     return files
 
 
+#: Names this relay in each server it starts. Its servers are one session:
+#: with ``SOLIDWORKS_MCP_SOLIDWORKS_PID=auto`` the new server keeps the
+#: SolidWorks the old one had (``adapters/solidworks/sessions.py``).
+RELAY_PID_ENV = "SOLIDWORKS_MCP_RELAY_PID"
+
+
+def child_environment() -> dict[str, str]:
+    """The environment a server starts with: the relay's, marked as its child."""
+    # The server itself must not start another relay.
+    env = {k: v for k, v in os.environ.items() if k != "SOLIDWORKS_MCP_HOT_RELOAD"}
+    env[RELAY_PID_ENV] = str(os.getpid())
+    return env
+
+
 class _Child:
     """One server process and the thread that reads its stdout."""
 
@@ -119,10 +133,7 @@ class _Child:
             stdout=subprocess.PIPE,
             stderr=None,
             bufsize=0,
-            # The server itself must not start another relay.
-            env={
-                k: v for k, v in os.environ.items() if k != "SOLIDWORKS_MCP_HOT_RELOAD"
-            },
+            env=child_environment(),
         )
 
     def send(self, line: bytes) -> bool:

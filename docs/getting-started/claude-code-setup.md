@@ -208,6 +208,104 @@ new and changed tools show up in the same conversation.
 - The relay's own code (`relay.py`) is the only change that still needs a
   Claude restart.
 
+## Optional: Two Agents, Two SolidWorks
+
+Every Claude Code session starts its own copy of the server, and by default
+every copy drives the same SolidWorks: the one Windows registers as
+`SldWorks.Application`. Two agents then take turns in it. Each time one
+switches the active document, the other's next call fails with
+`active_document_changed`, and they never run at the same time.
+
+Each SolidWorks is its own process, so a second SolidWorks runs on other CPU
+cores. Every running SolidWorks also registers itself by its process id
+(`SolidWorks_PID_<pid>`), and `SOLIDWORKS_MCP_SOLIDWORKS_PID` in the server's
+`env` tells the server which one to drive:
+
+| Value | The server drives |
+|---|---|
+| unset (default) | whichever SolidWorks Windows finds first; it starts one when none is running |
+| `auto` | a running SolidWorks no other server is driving, the one started first when several are free |
+| a process id | that SolidWorks only |
+
+With `auto` or a process id the server never starts SolidWorks, and once
+connected it never moves to another one: if its SolidWorks closes or crashes,
+calls fail with `solidworks_unavailable` until the server is restarted
+(`reload_mcp_server`, or `/mcp` in Claude Code), instead of moving the agent
+into another agent's SolidWorks.
+
+Whether your SolidWorks license lets two copies run at once depends on your
+edition; check that before relying on this.
+
+### One entry for every session (recommended)
+
+Set `auto` once, and each new session takes a free SolidWorks:
+
+```json
+{
+  "mcpServers": {
+    "solidworks": {
+      "command": "C:\\path\\to\\SolidworksMCP-python\\.venv\\Scripts\\solidworks-mcp.exe",
+      "args": ["--hot-reload"],
+      "env": { "SOLIDWORKS_MCP_SOLIDWORKS_PID": "auto" }
+    }
+  }
+}
+```
+
+1. Start two SolidWorks: start the second the way you start the first (the
+   Start menu, or the 3DEXPERIENCE launcher for that edition) while the first
+   is open, and check Task Manager shows two `SLDWORKS.exe`.
+2. Start (or restart) two Claude Code sessions. The first server takes the
+   SolidWorks that started first, the second takes the other one.
+3. A third session finds both taken; its calls fail with
+   `solidworks_unavailable`, naming which server drives which SolidWorks.
+   Start a third SolidWorks and retry.
+
+Every server writes the SolidWorks it drives to
+`%LOCALAPPDATA%\solidworks_mcp\sessions\<server process id>.json` as it
+connects; that is how `auto` knows which are taken. A server started before
+this version writes that file only once it works on a document, so restart
+every session after updating. With `--hot-reload`, a reloaded server keeps
+the SolidWorks its predecessor had.
+
+### A second entry pinned to one SolidWorks
+
+To choose by hand, add a second entry that names a SolidWorks process. Find
+its id in Task Manager (Details tab, `SLDWORKS.exe`, PID column) or with:
+
+```powershell
+Get-Process SLDWORKS | Select-Object Id, StartTime, MainWindowTitle
+```
+
+```json
+{
+  "mcpServers": {
+    "solidworks": {
+      "command": "C:\\path\\to\\SolidworksMCP-python\\.venv\\Scripts\\solidworks-mcp.exe",
+      "args": []
+    },
+    "solidworks-2": {
+      "command": "C:\\path\\to\\SolidworksMCP-python\\.venv\\Scripts\\solidworks-mcp.exe",
+      "args": [],
+      "env": { "SOLIDWORKS_MCP_SOLIDWORKS_PID": "51200" }
+    }
+  }
+}
+```
+
+Or from a terminal:
+
+```powershell
+claude mcp add --scope user solidworks-2 -e SOLIDWORKS_MCP_SOLIDWORKS_PID=51200 -- uvx solidworks-mcp-python
+```
+
+Keep the two entries in different places (for example one at user scope and
+one in a project's `.mcp.json`), or disable one per session: a session that
+loads both gets every tool twice. The process id changes each time that
+SolidWorks starts, so update the entry after a restart; until then its calls
+fail with `solidworks_unavailable`, listing the SolidWorks running now.
+`auto` needs no such update.
+
 ## Troubleshooting
 
 ### `claude` command is not found

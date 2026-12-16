@@ -376,6 +376,33 @@ def _document_notice(adapter: Any) -> str | None:
     return notice if isinstance(notice, str) and notice else None
 
 
+#: What a tool returns when the server isn't connected to SolidWorks: "Not
+#: connected to SolidWorks", or "No active model" from the tools that look
+#: for the active document first.
+_NOT_CONNECTED_ERRORS = frozenset({"solidworks_unavailable", "no_active_document"})
+
+
+def _explain_not_connected(reply: dict[str, Any], adapter: Any) -> None:
+    """Say why the server isn't connected in an error that comes from it.
+
+    A connect that bound nothing because of ``SOLIDWORKS_MCP_SOLIDWORKS_PID``
+    (that process isn't running, every SolidWorks has another server) leaves
+    its reason with the adapter (``connection_problem``). Without it the agent
+    sees only "No active model" or "Not connected", and the setting it must
+    tell the user about never shows.
+    """
+    if reply.get("error_type") not in _NOT_CONNECTED_ERRORS:
+        return
+    read = getattr(adapter, "connection_problem", None)
+    problem = read() if callable(read) else None
+    if not isinstance(problem, str) or not problem:
+        return
+    classification = _CLASSIFIER.classify(problem)
+    reply["message"] = f"{problem} (The tool said: {reply.get('message')})"
+    reply["error_type"] = classification.error_type
+    reply["hint"] = classification.hint
+
+
 async def _use_document(adapter: Any, document: str, tool_name: str) -> None:
     """Make ``document`` the active document, or refuse the call.
 
@@ -402,17 +429,19 @@ def _finish(
     """What the boundary returns for a tool's reply or error payload.
 
     Logs the call's timing line. A success gets its warnings and
-    ``server_time_s``; with ``SOLIDWORKS_MCP_TIMING=1`` any reply gets
-    ``timing``. Content the tool sent beside its reply (:func:`with_content`)
-    makes it a ``ToolResult``: the reply as structured content and first
-    text block, then the content.
+    ``server_time_s``; an error for want of a connection gets the reason the
+    server isn't connected, when the adapter knows it. With
+    ``SOLIDWORKS_MCP_TIMING=1`` any reply gets ``timing``. Content the tool
+    sent beside its reply (:func:`with_content`) makes it a ``ToolResult``:
+    the reply as structured content and first text block, then the content.
 
     Args:
         result: The tool's reply, or the boundary's error payload.
         server_s: The call's whole time in the server.
         timing: Where that time went.
         warning: The tool's support-level warning, if any.
-        adapter: The adapter, for its shared-document warning.
+        adapter: The adapter, for its shared-document warning and the reason
+            it isn't connected.
 
     Returns:
         The reply dict, or a ``ToolResult`` carrying it and the content.
@@ -427,6 +456,8 @@ def _finish(
             own = reply.get("warning")
             reply["warning"] = " ".join([own, *extra] if own else extra)
         reply["server_time_s"] = round(server_s, 3)
+    elif reply.get("status") == "error":
+        _explain_not_connected(reply, adapter)
     if timing_in_replies():
         reply["timing"] = timing.breakdown(server_s)
     if not content:

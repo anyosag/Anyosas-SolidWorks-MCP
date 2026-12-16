@@ -45,6 +45,7 @@ class FakeRunner:
     def __init__(self, outcome: dict[str, Any] | Exception) -> None:
         self.outcome = outcome
         self.calls: list[tuple[str, float, bool]] = []
+        self.solidworks_pids: list[int] = []
 
     def run(
         self,
@@ -52,8 +53,10 @@ class FakeRunner:
         timeout_s: float,
         compile_only: bool,
         should_stop: Callable[[], None] | None = None,
+        solidworks_pid: int = 0,
     ) -> dict[str, Any]:
         self.calls.append((code, timeout_s, compile_only))
+        self.solidworks_pids.append(solidworks_pid)
         assert should_stop is not None
         should_stop()
         if isinstance(self.outcome, Exception):
@@ -93,6 +96,22 @@ async def test_a_run_goes_through_the_com_guard(
     assert guarded == ["run_api_snippet"]
     assert runner.calls == [("return 3;", 20.0, False)]
     assert years == [2026]
+    assert runner.solidworks_pids == [0]  # GetActiveObject, as the server binds
+
+
+async def test_a_bound_server_s_run_attaches_to_its_own_solidworks(
+    adapter: PyWin32Adapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bound by SOLIDWORKS_MCP_SOLIDWORKS_PID, GetActiveObject could find another."""
+    runner = FakeRunner({"ok": True, "stage": "done", "result": 3})
+    _use(monkeypatch, runner)
+    adapter._sw_process_id = 43888
+
+    await adapter.run_api_snippet("return 3;")  # unset: as before
+    adapter._chosen_pid = 43888
+    await adapter.run_api_snippet("return 3;")
+
+    assert runner.solidworks_pids == [0, 43888]
 
 
 async def test_a_failed_run_keeps_its_diagnosis(

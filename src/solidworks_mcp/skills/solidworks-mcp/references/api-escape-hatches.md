@@ -32,7 +32,8 @@ C# snippet.
 
 `run_api_snippet` compiles C# against SolidWorks' interop assemblies in its
 own Windows PowerShell process, attaches to the running SolidWorks (it never
-starts one) and calls `Run(SldWorks app)`.
+starts one) and calls `Run(SldWorks app)`. A server bound to one SolidWorks
+(`SOLIDWORKS_MCP_SOLIDWORKS_PID`) has it attach to that one, by process id.
 
 - It is off unless the server's environment sets
   `SOLIDWORKS_MCP_ALLOW_API_SNIPPETS=1` (then restart the server). It acts on

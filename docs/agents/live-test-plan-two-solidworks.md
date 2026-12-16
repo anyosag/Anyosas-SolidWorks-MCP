@@ -1,0 +1,120 @@
+# Live Test Plan: Two Agents, Two SolidWorks
+
+Checks `SOLIDWORKS_MCP_SOLIDWORKS_PID` (runbook #16 in `CLAUDE.md`,
+`adapters/solidworks/instances.py`) on real SolidWorks. The unit tests fake
+the running object table (ROT); what only a live run can show is listed
+under [What this plan settles](#what-this-plan-settles). Not run yet.
+
+## Before starting
+
+- Ask the user, at that moment. Every other Claude session using SolidWorks
+  must be idle, and the user's open work saved: the test creates scratch
+  parts in both SolidWorks (never saved, closed at the end).
+- Start a second SolidWorks the way the first was started. Record both:
+
+  ```powershell
+  Get-Process SLDWORKS | Select-Object Id, StartTime, MainWindowTitle
+  ```
+
+  Call the one started first **A** and the new one **B**. If B won't start,
+  or A or B shows a license message, stop: this edition's license allows one
+  session, and the feature can't help here.
+- Read-only check that both registered (reads the ROT's names, binds
+  nothing), from this branch's worktree:
+
+  ```powershell
+  $env:PYTHONPATH = "$PWD\src"; & "C:\Users\gonza\Documents\Claude Sandbox\SolidworksMCP-python\.venv\Scripts\python.exe" -c "import pythoncom; from solidworks_mcp.adapters.solidworks.instances import SolidWorksProcesses; from solidworks_mcp.adapters.solidworks.sessions import SessionRegister, session_directory; print(sorted(SolidWorksProcesses(pythoncom, SessionRegister(session_directory())).running()))"
+  ```
+
+  Expect `[<A>, <B>]`. If either is missing, stop and record what it shows.
+
+## Servers under test
+
+Run this branch's code without merging it: three local MCP entries (for
+example in a scratch folder's `.mcp.json`), each a Claude Code session of its
+own. Replace `<A>` and `<B>` with the process ids.
+
+```json
+{
+  "mcpServers": {
+    "sw-a": {
+      "command": "C:\\Users\\gonza\\Documents\\Claude Sandbox\\SolidworksMCP-python\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "solidworks_mcp.server", "--year", "2026"],
+      "env": {
+        "PYTHONPATH": "<this worktree>\\src",
+        "SOLIDWORKS_MCP_SOLIDWORKS_PID": "<A>"
+      }
+    }
+  }
+}
+```
+
+- **T1**: `sw-a`, pinned to A.
+- **T2**: the same with `SOLIDWORKS_MCP_SOLIDWORKS_PID` set to `<B>` (`sw-b`).
+- **T3**: the same with `"auto"` and `"args"` ending in `"--hot-reload"`
+  (`sw-auto`).
+
+Each session loads only its own entry.
+
+## Steps
+
+Record each reply's `message`, `error_type` and `server_time_s`.
+
+1. **Each pinned server binds its own SolidWorks.** In T1 and T2, call
+   `get_model_info`. Then list the session files:
+
+   ```powershell
+   Get-ChildItem "$env:LOCALAPPDATA\solidworks_mcp\sessions\*.json" | ForEach-Object { Get-Content $_ }
+   ```
+
+   Expect one file per server, `solidworks_pid` A for T1's and B for T2's.
+2. **Parallel work.** Send T1 and T2, at the same time, the same small build:
+   `create_part`, a 40 x 20 mm rectangle on Front, `exit_sketch`, a 10 mm
+   `create_extrusion`, `verify_model` (expect volume 8000 mm³). Expect:
+   - no `active_document_changed` in either session;
+   - `Get-Process SLDWORKS | Select-Object Id, MainWindowTitle` shows each
+     scratch part in its own SolidWorks;
+   - the two builds overlap in time, and each takes about as long as the
+     same build alone (time one alone first).
+3. **Windows stay apart.** In T2, `set_solidworks_window` with `state:
+   "minimize"`, then `create_part`. Expect B to stay minimized and A untouched (still in
+   the state it was).
+4. **A third server with auto finds none free.** Start T3 and call
+   `get_model_info`. Expect `solidworks_unavailable` whose message names
+   both: `SolidWorks <A>: MCP server <T1's pid>; SolidWorks <B>: MCP server
+   <T2's pid>`.
+5. **Auto takes the one let go.** End T2's session (its server exits and
+   its session file goes). In T3, call `get_model_info` again (wait 30 s
+   first: a failed connect isn't retried sooner). Expect it to work, and
+   T3's session file to show B.
+6. **A hot reload keeps it.** In T3, `create_part`, then `reload_mcp_server`,
+   then `list_open_documents`. Expect T3's scratch part still listed (the
+   new server kept B) and its session file still B.
+7. **A closed SolidWorks is not replaced.** Close B (discard the scratch
+   parts). In T3 call `get_model_info`. Expect `solidworks_unavailable`
+   saying the server stays on SolidWorks process B and to restart it; it
+   must not bind A, where T1 is. Then in T1 call `get_model_info`: still A,
+   working.
+8. **A wrong process id says so.** Change T2's entry to a process id that
+   isn't running, start it, call `get_model_info`. Expect
+   `solidworks_unavailable` naming the setting and listing the SolidWorks
+   running now (A).
+
+Clean up: close every scratch part without saving (`close_model` with
+`save: false`, in the session that made it), end T1 to T3, and remove the
+test entries.
+
+## What this plan settles
+
+- That SolidWorks registers `SolidWorks_PID_<pid>` for every session on this
+  edition, and that `GetObject` on that entry gives a working
+  `ISldWorks` (only `SolidWorks_PID_43888` was seen, with one SolidWorks
+  running, on 2026-12-15).
+- That two sessions can run at once under one 3DEXPERIENCE license.
+- That two SolidWorks building at once don't slow each other much (16
+  threads and 32 GB here; SolidWorks rebuilds are mostly single-threaded).
+- The minimize keeper, dialog watchdog and busy check on the right window
+  with two frames on screen (the unit tests use fake windows).
+- `run_api_snippet` attaching to B by process id (step 2 with
+  `SOLIDWORKS_MCP_ALLOW_API_SNIPPETS=1` in T2, and a snippet returning
+  `app.GetProcessID()`), optional.

@@ -75,6 +75,7 @@ nav:
       - Prompting Tutorials: agents/prompting-tutorials.md
       - COM API Pitfalls (LLM Agent Guide): agents/com-api-pitfalls.md
       - MCP Speed Review: agents/mcp-speed-review.md
+      - "Live Test Plan: Two SolidWorks": agents/live-test-plan-two-solidworks.md
   - Planning:
       - Roadmap: planning/roadmap.md
       - SolidWorks API Coverage: planning/solidworks-api-coverage.md

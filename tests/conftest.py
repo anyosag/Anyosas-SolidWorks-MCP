@@ -43,6 +43,11 @@ if not _REAL_INTEGRATION:
     # Fake-COM tests mustn't create the real Stage Manager event on this PC;
     # test_automation_signal turns it on with fakes.
     os.environ.setdefault("SOLIDWORKS_MCP_AUTOMATION_SIGNAL", "0")
+    # A SolidWorks chosen in the developer's shell would send an adapter's
+    # connect to the real running object table; unit tests fake it. A live
+    # run keeps it, to pin the run to a scratch SolidWorks.
+    os.environ.pop("SOLIDWORKS_MCP_SOLIDWORKS_PID", None)
+    os.environ.pop("SOLIDWORKS_MCP_RELAY_PID", None)
 
 # A non-live run must never start SolidWorks. Creating SldWorks.Application
 # from a process outside the desktop session (an SSH shell, CI) starts a hidden

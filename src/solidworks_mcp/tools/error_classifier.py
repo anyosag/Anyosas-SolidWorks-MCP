@@ -147,10 +147,13 @@ DEFAULT_RULES: tuple[ErrorRule, ...] = (
     ErrorRule(
         error_type="solidworks_unavailable",
         hint=(
-            "SolidWorks is not reachable - it was closed or crashed. Ask the "
-            "user to start SolidWorks; the next call reconnects to it (restart "
-            "the MCP server only if it still fails). Documents open before are "
-            "gone unless the user reopens them."
+            "SolidWorks is not reachable - it was closed or crashed, or the "
+            "one SOLIDWORKS_MCP_SOLIDWORKS_PID names isn't running. Tell the "
+            "user what the message says. Usually they start SolidWorks and the "
+            "next call reconnects to it (restart the MCP server only if it "
+            "still fails); a server bound to one SolidWorks process needs the "
+            "restart the message describes. Documents open before are gone "
+            "unless the user reopens them."
         ),
         hresults=frozenset(
             {RPC_E_DISCONNECTED, RPC_S_SERVER_UNAVAILABLE, RPC_S_CALL_FAILED}

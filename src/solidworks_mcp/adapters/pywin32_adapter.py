@@ -53,6 +53,16 @@ from .solidworks.equations import SolidWorksEquationsMixin
 from .solidworks.features import _null_callout, _select_feature_by_name
 from .solidworks.file_ledger import FileLedger, ledger_path
 from .solidworks.holes import SolidWorksHolesMixin
+from .solidworks.instances import (
+    AUTO,
+    PINNED,
+    InstanceChoice,
+    InstanceUnavailable,
+    SolidWorksProcesses,
+    exited_message,
+    instance_choice,
+    pinned_message,
+)
 from .solidworks.io import activate_doc
 from .solidworks.loaded_documents import SolidWorksLoadedDocumentsMixin
 from .solidworks.reference_geometry import SolidWorksReferenceGeometryMixin
@@ -444,7 +454,8 @@ class _ComPacer:
     Read-only operations (``_READ_ONLY_OPERATIONS``) wait out the gap like
     any other, but don't open a new one.
 
-    One pacer serves the process: there is one SolidWorks.
+    One pacer serves the process: a server drives one SolidWorks (another
+    server, on another SolidWorks, has its own).
     """
 
     def __init__(self) -> None:
@@ -768,7 +779,11 @@ class _ComSessionCoordinator:
     async def acquire_solidworks_application(self) -> Any:
         """Acquire a live SolidWorks COM application object with retries.
 
-        Attempts up to 8 connect-cycles.  Each cycle first tries
+        Which SolidWorks follows ``SOLIDWORKS_MCP_SOLIDWORKS_PID``
+        (``solidworks.instances``): a process id binds that SolidWorks
+        (:meth:`acquire_pinned`), ``auto`` one no other MCP server is bound
+        to (:meth:`acquire_free`); neither ever starts one. Unset, it
+        attempts up to 8 connect-cycles. Each cycle first tries
         ``win32com.client.GetActiveObject("SldWorks.Application")`` to bind to
         a running instance, then falls back to
         ``win32com.client.Dispatch("SldWorks.Application")`` to start one.
@@ -779,6 +794,7 @@ class _ComSessionCoordinator:
             Any: The live ``SldWorks.Application`` COM object.
 
         Raises:
+            InstanceUnavailable: The setting's SolidWorks can't be bound.
             SolidWorksMCPError: After all retries are exhausted, wraps the
                 last ``pywintypes.com_error`` or raises a generic message
                 when the returned object is ``None``.
@@ -786,7 +802,14 @@ class _ComSessionCoordinator:
         Side Effects:
             Sets ``adapter.swApp`` to the acquired COM object.
         """
-        self._adapter.swApp = None
+        adapter = self._adapter
+        adapter.swApp = None
+        adapter._chosen_pid = 0
+        choice = adapter._instance_choice = instance_choice()
+        if choice.mode == PINNED:
+            return await self.acquire_pinned(choice.pid)
+        if choice.mode == AUTO:
+            return self.acquire_free()
         last_error: Exception | None = None
         # Force late binding (dynamic.Dispatch) — the gen_py wrapper provides
         # method-name lookup for flag_methods but early-bound dispatches
@@ -814,6 +837,73 @@ class _ComSessionCoordinator:
         if last_error is not None:
             raise SolidWorksMCPError(str(last_error))
         raise SolidWorksMCPError("SolidWorks COM application instance is None")
+
+    def bind_process(self, pid: int) -> Any:
+        """Bind SolidWorks ``pid`` through its ROT entry (late-bound, like ``swApp``).
+
+        Args:
+            pid: Its process id.
+
+        Returns:
+            Any: The application object, or ``None`` when it isn't registered
+            or binding failed.
+        """
+        adapter = self._adapter
+        processes = adapter._solidworks_processes()
+        raw = adapter._attempt(lambda: processes.bind(pid))
+        return (
+            adapter._attempt(lambda: _dynamic_dispatch(raw))
+            if raw is not None
+            else None
+        )
+
+    def _bound(self, app: Any, pid: int) -> Any:
+        """Make ``app``, SolidWorks process ``pid``, the connected one."""
+        self._adapter.swApp = app
+        self._adapter._chosen_pid = pid
+        return app
+
+    async def acquire_pinned(self, pid: int) -> Any:
+        """Bind SolidWorks process ``pid`` (``SOLIDWORKS_MCP_SOLIDWORKS_PID=<pid>``).
+
+        A process still starting gets up to 8 tries a second apart to
+        register; one that isn't running fails at once. Never starts one.
+
+        Raises:
+            InstanceUnavailable: It isn't running, or never registered.
+        """
+        processes = self._adapter._solidworks_processes()
+        for _ in range(8):
+            app = self.bind_process(pid)
+            if app is not None:
+                return self._bound(app, pid)
+            if not processes.alive(pid):
+                break
+            await asyncio.sleep(1.0)
+        running = self._adapter._attempt(processes.running, default={}) or {}
+        raise InstanceUnavailable(pinned_message(pid, running, processes.alive(pid)))
+
+    def acquire_free(self) -> Any:
+        """Bind a running SolidWorks no other MCP server is bound to (``auto``).
+
+        The pick is recorded in this server's session file before anything
+        else can pick (``SolidWorksProcesses.claim_free``); a SolidWorks that
+        then can't be bound is let go again. Never starts one.
+
+        Raises:
+            InstanceUnavailable: None is free, or the one picked went away.
+        """
+        adapter = self._adapter
+        pid = adapter._solidworks_processes().claim_free()
+        app = self.bind_process(pid)
+        if app is None:
+            adapter._sessions.forget()
+            raise InstanceUnavailable(
+                "Not connected to SolidWorks: SOLIDWORKS_MCP_SOLIDWORKS_PID=auto "
+                f"picked SolidWorks process {pid}, and it could not be bound (it "
+                "may be closing). Retry in a few seconds."
+            )
+        return self._bound(app, pid)
 
     async def wait_for_server_ready(self, app: Any) -> None:
         """Poll until the SolidWorks COM server is responsive.
@@ -920,27 +1010,44 @@ class _ComSessionCoordinator:
            is hidden (hidden instead when ``SOLIDWORKS_MCP_HEADLESS`` is set).
         5. Suppress interactive dialogs for automation.
         6. Minimize the window again if it was minimized before connecting.
+        7. Write the SolidWorks it is bound to in the session file, where an
+           ``auto`` server elsewhere looks for a free one.
 
         On any failure the adapter state is cleaned up (``swApp`` set to
-        ``None``, COM apartment uninitialised) before re-raising.
+        ``None``, COM apartment uninitialised, session file deleted) before
+        re-raising. A failure because of ``SOLIDWORKS_MCP_SOLIDWORKS_PID`` is
+        kept for the replies of later calls (``connection_problem``).
 
         Raises:
             SolidWorksMCPError: Wraps any underlying COM or timeout error.
         """
+        adapter = self._adapter
         try:
             self.initialize_com_apartment()
             app = await self.acquire_solidworks_application()
-            self._adapter._attempt(
+            adapter._attempt(
                 lambda: sw_type_info.flag_methods(app, "ISldWorks"), default=0
             )
             await self.wait_for_server_ready(app)
-            window = self._adapter._attach_window(app)
+            window = adapter._attach_window(app)
             self.prepare_session(app, window)
-            self._adapter._sw_process_id = window.process_id() if window else 0
-            self._adapter._solidworks_lost = False
+            window_pid = window.process_id() if window else 0
+            adapter._sw_process_id = window_pid or adapter._chosen_pid
+            adapter._solidworks_lost = False
+            adapter._connect_problem = None
+            adapter._record_binding()
+            logger.info(
+                "Bound to SolidWorks process {} ({})",
+                adapter._sw_process_id or "unknown",
+                adapter._instance_choice.setting(),
+            )
         except Exception as exc:
-            self._adapter.swApp = None
+            adapter.swApp = None
             self.uninitialize_com_apartment()
+            adapter._sessions.forget()
+            adapter._connect_problem = (
+                str(exc) if isinstance(exc, InstanceUnavailable) else None
+            )
             raise SolidWorksMCPError(f"Failed to connect to SolidWorks: {exc}") from exc
 
     def prepare_session(self, app: Any, window: SolidWorksWindow | None) -> None:
@@ -975,12 +1082,32 @@ class _ComSessionCoordinator:
             if keeper is not None:
                 keeper.end()
 
-    def reconnect(self) -> str:
-        """Bind to the SolidWorks running now, without ever starting one.
+    def running_solidworks(self) -> tuple[Any, int]:
+        """The SolidWorks to bind now, without ever starting one.
 
         ``GetActiveObject`` only finds a running SolidWorks. ``Dispatch``,
         which connect falls back to, would start one, and a user who closed
-        SolidWorks doesn't expect it to come back.
+        SolidWorks doesn't expect it to come back. A server bound by
+        ``SOLIDWORKS_MCP_SOLIDWORKS_PID`` (a process id, or ``auto``'s pick)
+        looks for that process only: another SolidWorks may be another
+        agent's.
+
+        Returns:
+            tuple[Any, int]: The application object (``None``: not running)
+            and its process id (0 when only its window can tell).
+        """
+        adapter = self._adapter
+        if adapter._instance_choice.shared:
+            raw, _ = adapter._attempt_with_error(
+                lambda: win32com.client.GetActiveObject("SldWorks.Application")
+            )
+            app = adapter._attempt(lambda: _dynamic_dispatch(raw)) if raw else None
+            return app, 0
+        pid = adapter._chosen_pid
+        return self.bind_process(pid), pid
+
+    def reconnect(self) -> str:
+        """Bind to the SolidWorks running now (:meth:`running_solidworks`).
 
         Returns:
             str: ``reconnected`` (bound to another SolidWorks), ``same`` (the
@@ -988,10 +1115,7 @@ class _ComSessionCoordinator:
             ``not_ready`` (it doesn't answer yet, or setting it up failed).
         """
         adapter = self._adapter
-        raw, _ = adapter._attempt_with_error(
-            lambda: win32com.client.GetActiveObject("SldWorks.Application")
-        )
-        app = adapter._attempt(lambda: _dynamic_dispatch(raw)) if raw else None
+        app, chosen = self.running_solidworks()
         if app is None:
             return _NOT_RUNNING
         adapter._attempt(lambda: sw_type_info.flag_methods(app, "ISldWorks"), default=0)
@@ -1001,7 +1125,7 @@ class _ComSessionCoordinator:
         ):
             return _NOT_READY
         window = adapter._attach_window(app)
-        process_id = window.process_id() if window else 0
+        process_id = (window.process_id() if window else 0) or chosen
         if process_id and process_id == adapter._sw_process_id:
             adapter.swApp = app
             return _SAME_SOLIDWORKS
@@ -1013,6 +1137,7 @@ class _ComSessionCoordinator:
             return _NOT_READY
         adapter.swApp = app
         adapter._sw_process_id = process_id
+        adapter._record_binding()
         return _RECONNECTED
 
     def recover(self, operation_name: str, *, ran: bool) -> AdapterResult[Any] | None:
@@ -1073,6 +1198,8 @@ class _ComSessionCoordinator:
                 "now; documents that were open before are open in it only if "
                 f"they were reopened.{working_on}"
             )
+        elif outcome == _NOT_RUNNING and not adapter._instance_choice.shared:
+            error = exited_message(gone, adapter._instance_choice, adapter._chosen_pid)
         elif outcome == _NOT_RUNNING:
             error = (
                 f"{gone}, and SolidWorks is not running now. Start SolidWorks; "
@@ -1169,6 +1296,8 @@ class _ComSessionCoordinator:
             if signal is not None:
                 signal.close()
             self._adapter._sw_process_id = 0
+            self._adapter._chosen_pid = 0
+            self._adapter._connect_problem = None
             self._adapter._solidworks_lost = False
             self._adapter._last_active_document = None
             self._adapter._active_document_seen = False
@@ -2616,6 +2745,13 @@ class PyWin32Adapter(
         # whether it has exited with no SolidWorks to reconnect to yet.
         self._sw_process_id = 0
         self._solidworks_lost = False
+        # How connect picked the SolidWorks (SOLIDWORKS_MCP_SOLIDWORKS_PID),
+        # the process it bound by id (0: shared), why the last connect bound
+        # nothing because of that setting, and the ROT access (tests set it).
+        self._instance_choice = InstanceChoice()
+        self._chosen_pid = 0
+        self._connect_problem: str | None = None
+        self._processes: SolidWorksProcesses | None = None
         # The document SolidWorks had active when this session's last call
         # ended (``None``: none), once a call has ended.
         self._last_active_document: tuple[str, str] | None = None
@@ -2764,18 +2900,60 @@ class PyWin32Adapter(
         SolidWorks; a tool call still launches it through ``connect``. Must run
         on the thread that will call ``connect`` (the event-loop thread): it
         initialises that thread's COM apartment, which ``connect`` then reuses.
+        With ``SOLIDWORKS_MCP_SOLIDWORKS_PID`` it reads the running object
+        table instead and binds nothing: whether that process runs, or for
+        ``auto`` whether a SolidWorks no other server is bound to runs.
 
         Returns:
-            bool: True when ``SldWorks.Application`` is in the running object
-            table.
+            bool: True when ``SldWorks.Application`` (or the SolidWorks the
+            setting picks) is in the running object table.
         """
         if not PYWIN32_AVAILABLE:
             return False
         self._session_coordinator.initialize_com_apartment()
         try:
+            choice = instance_choice()
+        except InstanceUnavailable:
+            return False
+        if not choice.shared:
+            processes = self._solidworks_processes()
+            if choice.mode == PINNED:
+                running = self._attempt(processes.running, default={}) or {}
+                return choice.pid in running
+            return bool(self._attempt(processes.free, default=0))
+        try:
             return win32com.client.GetActiveObject("SldWorks.Application") is not None
         except pywintypes.com_error:
             return False
+
+    def _solidworks_processes(self) -> SolidWorksProcesses:
+        """The running SolidWorks, through the ROT (tests set ``_processes``)."""
+        if self._processes is not None:
+            return self._processes
+        return SolidWorksProcesses(pythoncom, self._sessions)
+
+    def _record_binding(self) -> None:
+        """Write the SolidWorks this server is now bound to in its session file.
+
+        Another server with ``SOLIDWORKS_MCP_SOLIDWORKS_PID=auto`` leaves that
+        SolidWorks alone. The document is written as calls end.
+        """
+        self._recorded_document = None
+        self._sessions.record(self._sw_process_id, None)
+
+    def connection_problem(self) -> str | None:
+        """Why this server is not connected, when its SolidWorks choice is the reason.
+
+        Set by a connect that bound nothing because of
+        ``SOLIDWORKS_MCP_SOLIDWORKS_PID`` (that process isn't running, no
+        SolidWorks is free); the tool boundary puts it in the replies that
+        fail for want of a connection, which otherwise say only "Not
+        connected" or "No active model".
+
+        Returns:
+            str | None: The reason, or None (connected, or another reason).
+        """
+        return self._connect_problem if self.swApp is None else None
 
     async def health_check(self) -> AdapterHealth:
         """Get adapter health status.
@@ -4538,6 +4716,9 @@ class PyWin32Adapter(
                 timeout_s,
                 compile_only,
                 should_stop=lambda: limits.check("running the API snippet"),
+                # Bound by SOLIDWORKS_MCP_SOLIDWORKS_PID: that SolidWorks, not
+                # the one GetActiveObject finds (0 when unset, as before).
+                solidworks_pid=self._chosen_pid,
             )
 
         if compile_only:

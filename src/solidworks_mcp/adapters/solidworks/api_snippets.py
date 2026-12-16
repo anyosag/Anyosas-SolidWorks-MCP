@@ -14,7 +14,11 @@ A Windows PowerShell subprocess (``powershell.exe``, .NET Framework: it has
 ``static Run(SldWorks app)``, attaches to the running SolidWorks (never
 starting one), calls it and writes the result as JSON. The snippet runs in
 that process, not the server's, so the server's COM apartment rule (every
-COM call on the connect thread) is untouched.
+COM call on the connect thread) is untouched. A server bound to one
+SolidWorks by ``SOLIDWORKS_MCP_SOLIDWORKS_PID`` has the host attach to that
+one, through its ``SolidWorks_PID_<pid>`` entry in the running object table,
+not to whichever ``GetActiveObject`` finds: with two SolidWorks running, that
+could be another agent's (``instances.py``).
 
 It runs arbitrary code on the user's live session, so the tool is off unless
 ``SOLIDWORKS_MCP_ALLOW_API_SNIPPETS=1``. Each run has a time limit (the
@@ -265,7 +269,45 @@ namespace SolidWorksMcpSnippets
     {
         private static string[] references = new string[0];
 
-        public static int Execute(string sourcePath, string resultPath, string referenceList, bool compileOnly)
+        [DllImport("ole32.dll")]
+        private static extern int GetRunningObjectTable(int reserved,
+            out System.Runtime.InteropServices.ComTypes.IRunningObjectTable table);
+
+        [DllImport("ole32.dll")]
+        private static extern int CreateBindCtx(int reserved,
+            out System.Runtime.InteropServices.ComTypes.IBindCtx context);
+
+        // The SolidWorks registered as SolidWorks_PID_<pid> in the running
+        // object table: the one the server drives, when several run.
+        public static object Attach(int solidworksPid)
+        {
+            if (solidworksPid <= 0) return Marshal.GetActiveObject("SldWorks.Application");
+            string wanted = "SolidWorks_PID_" + solidworksPid.ToString(CultureInfo.InvariantCulture);
+            System.Runtime.InteropServices.ComTypes.IRunningObjectTable table;
+            System.Runtime.InteropServices.ComTypes.IBindCtx context;
+            System.Runtime.InteropServices.ComTypes.IEnumMoniker entries;
+            Marshal.ThrowExceptionForHR(GetRunningObjectTable(0, out table));
+            Marshal.ThrowExceptionForHR(CreateBindCtx(0, out context));
+            table.EnumRunning(out entries);
+            System.Runtime.InteropServices.ComTypes.IMoniker[] entry =
+                new System.Runtime.InteropServices.ComTypes.IMoniker[1];
+            while (entries.Next(1, entry, IntPtr.Zero) == 0)
+            {
+                string name = null;
+                try { entry[0].GetDisplayName(context, null, out name); }
+                catch (Exception) { continue; }
+                if (name != null && string.Equals(name.TrimStart('!'), wanted, StringComparison.OrdinalIgnoreCase))
+                {
+                    object app;
+                    table.GetObject(entry[0], out app);
+                    return app;
+                }
+            }
+            throw new COMException("SolidWorks process " + solidworksPid.ToString(CultureInfo.InvariantCulture)
+                + " is not running.", unchecked((int)0x800401E3));
+        }
+
+        public static int Execute(string sourcePath, string resultPath, string referenceList, bool compileOnly, int solidworksPid)
         {
             JsonOut reply = new JsonOut();
             references = referenceList.Split(new char[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
@@ -288,8 +330,9 @@ namespace SolidWorksMcpSnippets
                 + "(" + entry.GetParameters()[0].ParameterType.Name + ")");
             if (compileOnly)
                 return Finish(reply, resultPath, true, "compiled");
+            if (solidworksPid > 0) reply.Number("solidworks_pid", solidworksPid);
             object app;
-            try { app = Marshal.GetActiveObject("SldWorks.Application"); }
+            try { app = Attach(solidworksPid); }
             catch (Exception error)
             {
                 Describe(reply, error);
@@ -428,9 +471,9 @@ namespace SolidWorksMcpSnippets
 }
 """
 
-#: Compiles the host, then hands over to it. ``{work}``, ``{references}`` and
-#: ``{compile_only}`` are filled in; PowerShell runs it from -EncodedCommand,
-#: which no execution policy blocks.
+#: Compiles the host, then hands over to it. ``{work}``, ``{references}``,
+#: ``{compile_only}`` and ``{solidworks_pid}`` are filled in; PowerShell runs
+#: it from -EncodedCommand, which no execution policy blocks.
 RUNNER_SCRIPT = """
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -442,7 +485,7 @@ try {{
     [Console]::Error.WriteLine('The snippet host did not compile: ' + $_.Exception.Message)
     exit 3
 }}
-$code = [SolidWorksMcpSnippets.Host]::Execute((Join-Path $work 'snippet.cs'), (Join-Path $work 'result.json'), '{references}', ${compile_only})
+$code = [SolidWorksMcpSnippets.Host]::Execute((Join-Path $work 'snippet.cs'), (Join-Path $work 'result.json'), '{references}', ${compile_only}, {solidworks_pid})
 exit $code
 """
 
@@ -619,13 +662,21 @@ def _ps_literal(text: str) -> str:
     return text.replace("'", "''")
 
 
-def runner_script(work: Path, assemblies: InteropAssemblies, compile_only: bool) -> str:
+def runner_script(
+    work: Path,
+    assemblies: InteropAssemblies,
+    compile_only: bool,
+    solidworks_pid: int = 0,
+) -> str:
     """The PowerShell that compiles the host and runs the snippet in ``work``.
 
     Args:
         work (Path): The run's folder (``host.cs``, ``snippet.cs``).
         assemblies (InteropAssemblies): What the snippet references.
         compile_only (bool): Stop after compiling.
+        solidworks_pid (int): The SolidWorks to attach to, by its process id
+            (its ``SolidWorks_PID_<pid>`` entry in the running object
+            table); 0 attaches to the one ``GetActiveObject`` finds.
 
     Returns:
         str: The script.
@@ -635,6 +686,7 @@ def runner_script(work: Path, assemblies: InteropAssemblies, compile_only: bool)
         work=_ps_literal(str(work)),
         references=_ps_literal(references),
         compile_only="true" if compile_only else "false",
+        solidworks_pid=max(0, int(solidworks_pid)),
     )
 
 
@@ -705,6 +757,7 @@ class SnippetRunner:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         compile_only: bool = False,
         should_stop: Callable[[], None] | None = None,
+        solidworks_pid: int = 0,
     ) -> dict[str, Any]:
         """Compile and run one snippet; never raises for the snippet's own faults.
 
@@ -714,6 +767,8 @@ class SnippetRunner:
             compile_only (bool): Compile and find ``Run``; don't attach or run.
             should_stop (Callable | None): Called while waiting; raises to
                 stop the run (``limits.check``), after the process is killed.
+            solidworks_pid (int): The SolidWorks to attach to (the one the
+                server is bound to); 0 for the one ``GetActiveObject`` finds.
 
         Returns:
             dict[str, Any]: The outcome: ``ok``, ``stage`` (``done``,
@@ -727,7 +782,7 @@ class SnippetRunner:
         try:
             (work / "snippet.cs").write_text(prepared.source, encoding="utf-8")
             (work / "host.cs").write_text(HOST_SOURCE, encoding="utf-8")
-            script = runner_script(work, self.assemblies, compile_only)
+            script = runner_script(work, self.assemblies, compile_only, solidworks_pid)
             encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
             command = [
                 str(self.powershell),
@@ -876,9 +931,15 @@ def failure_message(outcome: dict[str, Any]) -> str:
     exception = outcome.get("exception") or {}
     hresult = str(exception.get("hresult", "")).lower()
     if stage == "attach" and hresult == _MK_E_UNAVAILABLE.lower():
+        pid = outcome.get("solidworks_pid")
+        which = (
+            f"SolidWorks process {pid} (the one this server drives)"
+            if pid
+            else "running SolidWorks"
+        )
         return (
-            "SolidWorks is not running: the snippet found no running SolidWorks "
-            "to attach to, and it never starts one. Nothing ran."
+            f"SolidWorks is not running: the snippet found no {which} to "
+            "attach to, and it never starts one. Nothing ran."
         )
     detail: str
     if stage == "compile":

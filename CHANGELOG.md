@@ -14,6 +14,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Each MCP server can drive its own SolidWorks.** Every server used to
+  bind `SldWorks.Application`, one entry of the running object table, so all
+  agents shared one SolidWorks and took turns (`active_document_changed`).
+  `SOLIDWORKS_MCP_SOLIDWORKS_PID` in the server's environment picks the
+  instance through its `SolidWorks_PID_<pid>` entry: a process id binds
+  that SolidWorks only, and `auto` binds a running SolidWorks no other live
+  server is bound to (each server now writes the SolidWorks it binds to in
+  its session file as it connects, and picks under a lock file so two
+  servers starting together take two). Unset, nothing changes. A bound
+  server never starts SolidWorks and never reconnects to another one: when
+  its SolidWorks exits, calls return `solidworks_unavailable` naming it.
+  With `--hot-reload` the relay names itself to each server it starts
+  (`SOLIDWORKS_MCP_RELAY_PID`), so a reloaded `auto` server keeps its
+  predecessor's SolidWorks. Why a server isn't connected (that process isn't
+  running, none is free) now reaches the reply of the call that failed for
+  it, not only the log. A bound server's `run_api_snippet` attaches to its
+  SolidWorks by process id. The minimize keeper, dialog watchdog and busy
+  check already followed the bound SolidWorks' frame window
+  (`adapters/solidworks/instances.py`).
+
 - **A signal for the user's Stage Manager while a tool drives SolidWorks.**
   Each outermost SolidWorks operation holds the named event
   `Local\StageManager.Automation.<SolidWorks process id>` (a manual-reset
