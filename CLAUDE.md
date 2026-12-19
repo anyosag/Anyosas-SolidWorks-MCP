@@ -342,10 +342,12 @@ updated 2026-04-24.
   setting, the server binds a SolidWorks through its own entry
   (`SolidWorks_PID_<pid>`), or through the shared one after asking it
   `GetProcessID` (one read-only call). Not every SolidWorks has an entry of
-  its own: a second one started beside a first had none, and one started
-  from the 3DEXPERIENCE launcher had only the shared one (COM pitfall #66).
-  So two agents get two SolidWorks only when one of them has its own entry;
-  the error names a SolidWorks the server can't reach.
+  its own: the ones started from the 3DEXPERIENCE launcher had none (only
+  the shared one, while no other held it), and the one started directly
+  (`Start-Process` on the full `SLDWORKS.exe` path) had one (COM pitfall
+  #66). So two agents get two SolidWorks only when one of them has its own
+  entry: start the second directly. The error names a SolidWorks the
+  server can't reach.
   - `auto`: a running SolidWorks no other live server is bound to; of
     several free ones, the one started last (the one just started for this
     agent, or again after a crash; the oldest is usually the SolidWorks the

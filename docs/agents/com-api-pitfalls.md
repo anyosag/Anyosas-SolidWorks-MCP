@@ -909,8 +909,10 @@ Found 2026-10-13 building `rebuild_model` diagnostics (#106).
   `SketchManager.AddToDB`, leaving sketch-edit mode before `CloseDoc`,
   unloading the 3DEXPERIENCE add-ins, resetting SolidWorks settings, hidden
   background mode (`DocumentVisible(False)` stops sketch creation entirely),
-  and restarting SolidWorks every N documents (the 3DEXPERIENCE edition will
-  not relaunch from `sldworks.exe` directly).
+  and restarting SolidWorks every N documents (the 3DEXPERIENCE edition
+  would not relaunch from `sldworks.exe` directly for the harness; on
+  2026-12-19 a session started with `Start-Process` on the full
+  `SLDWORKS.exe` path did run, #66).
 - **Harness rule:** after a crash, `connect()` would COM-launch a bare
   `SLDWORKS.exe -Embedding` per test and crash it again. The live fixtures now
   stop the run when SolidWorks is not running. Use `-x` for live runs.
@@ -1939,7 +1941,14 @@ SolidWorks' process id, or to `auto`, the server found no SolidWorks to bind.
   3DEXPERIENCE launcher (parent `svchost`, a plain `sldworks.exe` command
   line), had only the shared entry `!{666AAEE2-7A21-40FC-B768-2078840A88C3}`:
   the CLSID of `SldWorks.Application`, which `GetActiveObject` looks up.
-- Why 43888 had an entry of its own and the others didn't is not known.
+- 2026-12-19, later: SolidWorks 34392, started with `Start-Process` on the
+  full path `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe` from
+  Windows PowerShell (parent `powershell.exe`), had both: its own
+  `SolidWorks_PID_34392` and the shared entry.
+- **So far, how it was started decides it:** both sessions started from the
+  launcher (parent `svchost`) had no entry of its own, and the one started
+  directly had one. How 43888 was started wasn't recorded. Start a second
+  SolidWorks directly for an agent; the live plan checks the rule once more.
 
 **What the server does** (`adapters/solidworks/instances.py`):
 
@@ -1959,11 +1968,10 @@ an entry of its own.
 
 **Other ways to reach a given SolidWorks** (written up, not built):
 
-1. **Find what makes SolidWorks register `SolidWorks_PID_<pid>`.** Record
-   each `SLDWORKS.exe`'s command line, parent and start time beside its ROT
-   entries, for sessions started from the launcher, the Start menu,
-   `sldworks.exe` itself, and COM (`-Embedding`). If one way always registers
-   it, the setup docs tell users to start the second SolidWorks that way.
+1. **Start SolidWorks the way that registers `SolidWorks_PID_<pid>`.** So
+   far that is starting `SLDWORKS.exe` directly (above), and the setup docs
+   say so. Still to record, beside each session's ROT entries: the Start
+   menu shortcut and COM (`-Embedding`).
 2. **An add-in that registers each session.** A SolidWorks add-in, loaded at
    start, gets its session's `ISldWorks` in `ConnectToSW` and can register it
    in the ROT under a name of its own (for example `SolidWorksMcp_PID_<pid>`),
@@ -1975,8 +1983,9 @@ an entry of its own.
    instance COM gives it, so no ROT entry is needed. Whether that is a new
    process depends on how SolidWorks registers its class object: with
    `REGCLS_MULTIPLEUSE`, COM hands back the running one. A COM-started
-   3DEXPERIENCE session must still sign in, and that edition won't relaunch
-   from `sldworks.exe` directly (#26). The server must not start SolidWorks
+   3DEXPERIENCE session must still sign in, and the live-test harness saw
+   that edition refuse to relaunch from `sldworks.exe` (#26), though a
+   direct start worked on 2026-12-19. The server must not start SolidWorks
    unless the user asks (CLAUDE.md), so this would be an opt-in setting (for
    example `SOLIDWORKS_MCP_SOLIDWORKS_PID=start`) whose server also closes the
    SolidWorks it started.

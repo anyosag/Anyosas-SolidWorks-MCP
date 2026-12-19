@@ -10,7 +10,10 @@ under [What this plan settles](#what-this-plan-settles). Not run yet.
 - Ask the user, at that moment. Every other Claude session using SolidWorks
   must be idle, and the user's open work saved: the test creates scratch
   parts in both SolidWorks (never saved, closed at the end).
-- Start a second SolidWorks the way the first was started. Record both:
+- Start a second SolidWorks directly: `Start-Process "C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe"`.
+  So far only a SolidWorks started this way had an entry of its own; ones
+  started from the 3DEXPERIENCE launcher had none (COM pitfall #66). Record
+  both:
 
   ```powershell
   Get-Process SLDWORKS | Select-Object Id, StartTime, MainWindowTitle

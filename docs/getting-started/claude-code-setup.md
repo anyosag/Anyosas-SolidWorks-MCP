@@ -239,12 +239,18 @@ The server can only drive a SolidWorks that Windows lists for automation.
 Each SolidWorks may list itself by its process id; one of them at a time
 also holds the general `SldWorks.Application` listing. Not every SolidWorks
 lists itself by process id: one started from the 3DEXPERIENCE launcher had
-only the general listing, and a second one started beside a first had none
-until the first closed. A SolidWorks with neither can't be driven, and the
-error says which process that is. So two agents get two SolidWorks only when
-at least one of them is listed by its process id. The details, and what
-could change that, are in COM pitfall #66
-(`docs/agents/com-api-pitfalls.md`).
+only the general listing, and a second one started from the launcher beside
+a first had none until the first closed. A SolidWorks with neither can't be
+driven, and the error says which process that is. So two agents get two
+SolidWorks only when at least one of them is listed by its process id. The
+details are in COM pitfall #66 (`docs/agents/com-api-pitfalls.md`).
+
+So far, a SolidWorks started directly from its program file did list itself
+by process id. Start the second SolidWorks that way, not from the launcher:
+
+```powershell
+Start-Process "C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe"
+```
 
 ### One entry for every session (recommended)
 
@@ -262,9 +268,9 @@ Set `auto` once, and each new session takes a free SolidWorks:
 }
 ```
 
-1. Start two SolidWorks: start the second the way you start the first (the
-   Start menu, or the 3DEXPERIENCE launcher for that edition) while the first
-   is open, and check Task Manager shows two `SLDWORKS.exe`.
+1. Start a second SolidWorks directly from its program file (the
+   `Start-Process` line above) while the first is open, and check Task
+   Manager shows two `SLDWORKS.exe`.
 2. Start (or restart) two Claude Code sessions. The first server takes the
    SolidWorks started last, the second takes the other one. A free
    SolidWorks you have had open all along is taken last, so start a new one
