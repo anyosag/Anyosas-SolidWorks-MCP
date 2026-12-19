@@ -86,6 +86,8 @@ ADAPTER_FREE_TOOLS = {
     # stat the referenced template files. No SolidWorks session involved.
     "list_template_library",
     "save_to_template_library",
+    # Arithmetic on its inputs: the spring rate, lengths and stresses.
+    "calculate_spring",
 }
 
 

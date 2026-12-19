@@ -55,6 +55,7 @@ from .solidworks.dialogs import DialogInfo, DialogWatchdog
 from .solidworks.equations import SolidWorksEquationsMixin
 from .solidworks.features import _null_callout, _select_feature_by_name
 from .solidworks.file_ledger import FileLedger, ledger_path
+from .solidworks.helix import SolidWorksHelixMixin
 from .solidworks.holes import SolidWorksHolesMixin
 from .solidworks.importing import SolidWorksImportMixin
 from .solidworks.io import activate_doc, model_size_mm
@@ -380,6 +381,7 @@ _SELECTION_CLEARING_OPERATIONS = frozenset(
         "create_axis_through",
         "create_cut_extrude",
         "create_extrusion",
+        "create_helix",
         "create_loft",
         "create_plane_through",
         "create_reference_plane",
@@ -2533,6 +2535,7 @@ class PyWin32Adapter(
     SolidWorksEquationsMixin,
     SolidWorksHolesMixin,
     SolidWorksThreadsMixin,
+    SolidWorksHelixMixin,
     SolidWorksSketchMixin,
     SolidWorksFeaturesMixin,
     SolidWorksSaveBodiesMixin,

@@ -32,6 +32,7 @@ CHOOSE_THEIR_OWN = frozenset(
     {
         "activate_document",
         "batch_export",
+        "calculate_spring",
         "batch_file_operations",
         "compare_drawing_versions",
         "convert_file_format",

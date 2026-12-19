@@ -1391,6 +1391,12 @@ def _create_sweep_impl(
     name is **not** the path.  In the common "draw profile, draw path, sweep"
     workflow this is unambiguous (exactly two sketches exist).
 
+    With ``circular_profile_diameter`` there is no profile sketch: only the
+    path is selected (mark 4) and ``CircularProfile`` sweeps a circle of
+    that diameter along it, as the API help's circular-profile cut-sweep
+    example does with ``InsertCutSwept5``. The path may be a curve feature
+    (a helix) as well as a sketch.
+
     Args:
         adapter: A fully connected ``PyWin32Adapter`` with a non-``None``
             ``currentModel``.
@@ -1427,6 +1433,15 @@ def _create_sweep_impl(
             status=AdapterResultStatus.ERROR,
             error="Sweep requires a 'path' sketch name",
         )
+    circle = getattr(params, "circular_profile_diameter", None)
+    if circle is not None and not float(circle) > 0:
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error=(
+                "Invalid request: circular_profile_diameter must be positive, "
+                f"not {circle}"
+            ),
+        )
 
     def _sweep_operation() -> SolidWorksFeature:
         """Inner COM closure that selects profile + path and runs the sweep.
@@ -1442,43 +1457,16 @@ def _create_sweep_impl(
 
         feature_manager = adapter.currentModel.FeatureManager
 
-        # Resolve the path name against the actual tree sketches so the
-        # profile/path comparison is on bare names, then pick the first
-        # non-path sketch as the profile.
-        sketch_names = _profile_feature_names(adapter)
-        path_name = params.path
-        for name in sketch_names:
-            if name == params.path or name.lower() == params.path.lower():
-                path_name = name
-                break
-
-        # Profile = the most recently created sketch that isn't the path.
-        # Preferring the latest sketch handles both a sketch path (profile is
-        # drawn first, so it's the only non-path sketch) and a helix/curve
-        # path (the helix's base-circle sketch precedes the profile in the
-        # tree, so "first non-path" would wrongly pick the base circle).
-        profile_name = None
-        last = getattr(adapter, "_last_sketch_name", None)
-        if last and last != path_name and last in sketch_names:
-            profile_name = last
-        if profile_name is None:
-            profile_name = next(
-                (name for name in reversed(sketch_names) if name != path_name), None
+        profile_name: str | None = None
+        path_name = str(params.path)
+        if circle is not None:
+            adapter._attempt(
+                lambda: adapter.currentModel.ClearSelection2(True), default=None
             )
-        if profile_name is None:
-            raise Exception(
-                "Sweep needs a profile sketch distinct from the path "
-                f"'{params.path}'. Sketches found: {sketch_names or 'none'}"
-            )
-
-        adapter._attempt(
-            lambda: adapter.currentModel.ClearSelection2(True), default=None
-        )
-
-        if not _select_named_feature(adapter, profile_name, 1, False):
-            raise Exception(f"Failed to select sweep profile sketch: {profile_name}")
-        if not _select_named_feature(adapter, path_name, 4, True):
-            raise Exception(f"Failed to select sweep path: {path_name}")
+            if not _select_named_feature(adapter, path_name, 4, False):
+                raise Exception(f"Failed to select sweep path: {path_name}")
+        else:
+            path_name, profile_name = _select_profile_and_path(adapter, params.path)
 
         twist = bool(getattr(params, "twist_along_path", False))
         twist_angle_deg = float(getattr(params, "twist_angle", 0.0))
@@ -1504,25 +1492,36 @@ def _create_sweep_impl(
             True,  # UseAutoSelect
             twist_angle_rad,  # TwistAngle (radians)
             True,  # BMergeSmoothFaces
-            False,  # CircularProfile
-            0.0,  # CircularProfileDiameter
-            0,  # Direction
+            circle is not None,  # CircularProfile
+            float(circle or 0.0) / 1000.0,  # CircularProfileDiameter (m)
+            0,  # Direction (swSweepDirection1)
         )
 
         if not feature:
-            raise Exception("Failed to create sweep feature")
+            raise Exception(
+                "Failed to create sweep feature"
+                + (
+                    f" (a Ø{float(circle):g} mm circle along {path_name}: is the "
+                    "circle wider than the path's tightest bend allows?)"
+                    if circle is not None
+                    else ""
+                )
+            )
 
+        parameters: dict[str, Any] = {
+            "profile": profile_name,
+            "path": path_name,
+            "twist_along_path": twist,
+            "twist_angle": twist_angle_deg,
+            "merge_result": bool(getattr(params, "merge_result", True)),
+        }
+        if circle is not None:
+            parameters["circular_profile_diameter"] = float(circle)
         return SolidWorksFeature(
             name=feature.Name,
             type="Sweep",
             id=adapter._get_feature_id(feature),
-            parameters={
-                "profile": profile_name,
-                "path": path_name,
-                "twist_along_path": twist,
-                "twist_angle": twist_angle_deg,
-                "merge_result": bool(getattr(params, "merge_result", True)),
-            },
+            parameters=parameters,
             properties={"created": datetime.now().isoformat()},
         )
 
@@ -1530,6 +1529,52 @@ def _create_sweep_impl(
         AdapterResult[SolidWorksFeature],
         adapter._handle_com_operation("create_sweep", _sweep_operation),
     )
+
+
+def _select_profile_and_path(adapter: Any, path: str) -> tuple[str, str]:
+    """Select a sweep's profile sketch (mark 1) and its path (mark 4).
+
+    The path name is resolved against the tree's sketches so the comparison
+    is on bare names. The profile is the most recently created sketch that
+    isn't the path: that handles both a sketch path (the profile is drawn
+    first, so it is the only other sketch) and a helix or curve path (the
+    helix's base-circle sketch precedes the profile in the tree, so the
+    first other sketch would wrongly be the base circle).
+
+    Returns:
+        tuple[str, str]: The path's and the profile's names.
+
+    Raises:
+        Exception: No profile sketch, or a selection failed.
+    """
+    sketch_names = _profile_feature_names(adapter)
+    path_name = path
+    for name in sketch_names:
+        if name == path or name.lower() == path.lower():
+            path_name = name
+            break
+
+    profile_name = None
+    last = getattr(adapter, "_last_sketch_name", None)
+    if last and last != path_name and last in sketch_names:
+        profile_name = last
+    if profile_name is None:
+        profile_name = next(
+            (name for name in reversed(sketch_names) if name != path_name), None
+        )
+    if profile_name is None:
+        raise Exception(
+            "Sweep needs a profile sketch distinct from the path "
+            f"'{path}'. Sketches found: {sketch_names or 'none'}"
+        )
+
+    adapter._attempt(lambda: adapter.currentModel.ClearSelection2(True), default=None)
+
+    if not _select_named_feature(adapter, profile_name, 1, False):
+        raise Exception(f"Failed to select sweep profile sketch: {profile_name}")
+    if not _select_named_feature(adapter, path_name, 4, True):
+        raise Exception(f"Failed to select sweep path: {path_name}")
+    return path_name, profile_name
 
 
 def _create_loft_impl(

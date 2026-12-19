@@ -393,7 +393,7 @@ Bevel edges of the active part with a chamfer: `distance` along one face at `ang
 
 ### `create_sweep`
 
-Sweep a closed profile sketch along a path sketch to make a solid (Insert > Boss/Base > Sweep).
+Sweep a closed profile sketch, or a circle, along a path to make a solid (Insert > Boss/Base > Sweep).
 
 **Prerequisite:** SolidWorks running
 
@@ -401,16 +401,123 @@ Sweep a closed profile sketch along a path sketch to make a solid (Insert > Boss
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `path` | `str` | ✅ | `` | Name or ID of the sweep path |
+| `path` | `str` | ✅ | `` | The path: a sketch, or a curve feature such as a helix from create_helix |
 | `twist_along_path` | `bool` | — | `False` | Twist along path |
 | `twist_angle` | `float` | — | `0.0` | Twist angle in degrees |
 | `merge_result` | `bool` | — | `True` | Merge with existing geometry |
+| `circular_profile_diameter_mm` | `float?` | — | `None` | Sweep a circle of this diameter, mm, centred on the path: no profile sketch needed (a wire, a spring, a pipe) |
 
 **Sample call:**
 
 ```json
 {
-  "path": "C:\\Temp\\mcp_demo\\file.sldprt"
+  "path": "Helix/Spiral1",
+  "circular_profile_diameter_mm": 2.0
+}
+```
+
+---
+
+### `create_helix`
+
+Draw a helix or flat spiral curve on a new circle sketch (Insert > Curve > Helix/Spiral). Give two of pitch, height and turns; the helix runs along the plane's normal from the circle. The reply reads the curve's start, end and hand back from SolidWorks.
+
+**Prerequisite:** SolidWorks running, an open part
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `plane` | `str` | — | `Top` | Plane of the base circle (Front, Top, Right or a part plane); axis = its normal |
+| `center` | `List[float]` | — | `[0, 0]` | Circle centre [x, y] in the plane's sketch coordinates, mm |
+| `diameter_mm` | `float` | ✅ | `` | Circle diameter, mm: the helix's (at its start if tapered) |
+| `pitch_mm` | `float?` | — | `None` | Distance between turns, mm; give two of pitch_mm, height_mm, revolutions |
+| `height_mm` | `float?` | — | `None` | Length along the axis, mm |
+| `revolutions` | `float?` | — | `None` | Number of turns; may be fractional |
+| `spiral` | `bool` | — | `False` | A flat spiral (pitch_mm, revolutions) instead |
+| `start_angle_deg` | `float` | — | `0.0` | Start angle, degrees |
+| `clockwise` | `bool` | — | `False` | SolidWorks' Clockwise option |
+| `reverse_direction` | `bool` | — | `False` | Run against the plane's normal |
+| `taper_angle_deg` | `float` | — | `0.0` | Taper, degrees: positive widens it, negative narrows it |
+
+**Sample call:**
+
+```json
+{
+  "plane": "Top",
+  "diameter_mm": 20.0,
+  "pitch_mm": 5.0,
+  "revolutions": 4.0
+}
+```
+
+---
+
+### `create_spring`
+
+Model a helical compression spring: a round wire swept along a helix, closed or ground ends. Closed ends add a dead coil at each end at pitch = wire (a variable-pitch helix); ground ends are also cut flat. The free length matches `calculate_spring` (p N + d plain, p N + 3d closed, p N + 2d closed and ground). The reply gives the coil counts, free length, wire length and volume, the hand SolidWorks built, and the measured volume before and after.
+
+**Prerequisite:** SolidWorks running, an open part (best a new one)
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `wire_diameter_mm` | `float` | ✅ | `` | Wire diameter d, mm |
+| `outer_diameter_mm` | `float?` | — | `None` | Outer coil diameter, mm; or mean_diameter_mm |
+| `mean_diameter_mm` | `float?` | — | `None` | Mean coil diameter D (outer minus wire), mm |
+| `pitch_mm` | `float` | ✅ | `` | Active coils' pitch, centre to centre, mm; over the wire |
+| `active_coils` | `float` | ✅ | `` | Active coils N_a |
+| `ends` | `Literal['plain', 'closed', 'closed_ground']` | — | `closed` | closed: a dead coil at each end; closed_ground: also cut flat; plain: none |
+| `hand` | `Literal['right', 'left']` | — | `right` | Coil hand |
+| `plane` | `str` | — | `Top` | Plane it stands on, at its origin; axis = its normal |
+| `expect` | `object?` | — | `None` | Check after it: volume_mm3, bounding_box_mm [x, y, z], solid_body_count |
+
+**Sample call:**
+
+```json
+{
+  "wire_diameter_mm": 1.0,
+  "outer_diameter_mm": 10.0,
+  "pitch_mm": 3.0,
+  "active_coils": 6,
+  "ends": "closed_ground"
+}
+```
+
+---
+
+### `calculate_spring`
+
+Size a helical compression spring without SolidWorks: rate k = G d^4 / (8 D^3 N_a), total coils, solid height, free length and pitch, and the force and Wahl-corrected shear stress at a working point and at solid. Warns for a spring index outside 4 to 12, active coils outside 3 to 15, a buckling-prone free length, or a load past solid.
+
+**Prerequisite:** none (pure arithmetic)
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `wire_diameter_mm` | `float` | ✅ | `` | Wire diameter d, mm |
+| `outer_diameter_mm` | `float?` | — | `None` | Outer coil diameter, mm; or mean_diameter_mm |
+| `mean_diameter_mm` | `float?` | — | `None` | Mean coil diameter D (outer minus wire), mm |
+| `active_coils` | `float` | ✅ | `` | Active coils N_a |
+| `ends` | `Literal['plain', 'closed', 'closed_ground']` | — | `closed` | closed: a dead coil at each end; closed_ground: also cut flat; plain: none |
+| `shear_modulus_gpa` | `float` | — | `69.0` | Shear modulus G, GPa: 69 stainless 302, 79.3 music wire |
+| `pitch_mm` | `float?` | — | `None` | Active coils' pitch, mm; or free_length_mm |
+| `free_length_mm` | `float?` | — | `None` | Free length, mm |
+| `deflection_mm` | `float?` | — | `None` | Working deflection, mm |
+| `length_mm` | `float?` | — | `None` | Working (compressed) length, mm |
+| `force_n` | `float?` | — | `None` | Working force, N |
+
+**Sample call:**
+
+```json
+{
+  "wire_diameter_mm": 1.0,
+  "outer_diameter_mm": 10.0,
+  "active_coils": 6,
+  "pitch_mm": 3.0,
+  "deflection_mm": 5.0
 }
 ```
 

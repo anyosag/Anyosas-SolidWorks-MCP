@@ -2,7 +2,8 @@
 
 "Stable" is checked by text: the tool's name, as a whole word, in a test
 under ``tests/live/`` or in a ``scripts/demo_*.py`` file such a test loads.
-Tools of the offline families never call SolidWorks and are exempt.
+Tools of the offline families, and the offline tools of other families,
+never call SolidWorks and are exempt.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from fastmcp import FastMCP
 from solidworks_mcp.tools import register_tools
 from solidworks_mcp.tools.support_levels import (
     OFFLINE_FAMILIES,
+    OFFLINE_TOOLS,
     SUPPORT_LEVELS,
     SupportLevel,
 )
@@ -73,6 +75,7 @@ async def test_a_stable_tool_has_a_live_test(mock_adapter) -> None:
         for t in await _tools(mock_adapter)
         if SUPPORT_LEVELS[t.name].level is SupportLevel.STABLE
         and tool_family(t.fn) not in OFFLINE_FAMILIES
+        and t.name not in OFFLINE_TOOLS
         and not re.search(rf"\b{t.name}\b", live)
     )
 

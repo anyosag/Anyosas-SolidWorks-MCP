@@ -18,6 +18,7 @@ from .base import (
     AdapterResult,
     AdapterResultStatus,
     ExtrusionParameters,
+    HelixParameters,
     LoftParameters,
     MassProperties,
     RevolveParameters,
@@ -2937,6 +2938,16 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
                 start_offset_mm,
             ),
             input_dict={"size": size, "edge_point": edge_point, "length_mm": length_mm},
+        )
+
+    async def create_helix(
+        self, params: HelixParameters
+    ) -> AdapterResult[dict[str, Any]]:
+        """Make a helix or spiral through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "create_helix",
+            lambda: self.adapter.create_helix(params),
+            input_dict=_to_input_dict(params),
         )
 
     async def create_hole_wizard_hole(

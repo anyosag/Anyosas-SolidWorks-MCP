@@ -14,7 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AdapterHealth(BaseModel):
@@ -281,15 +281,65 @@ class SweepParameters(BaseModel):
 
     Attributes:
         merge_result (bool): The merge result value.
-        path (str): The path value.
+        path (str): The path: a sketch, or a curve feature such as a helix.
         twist_along_path (bool): The twist along path value.
         twist_angle (float): The twist angle value.
+        circular_profile_diameter (float | None): Sweep a circle of this
+            diameter (mm) along the path instead of a profile sketch.
     """
 
     path: str
     twist_along_path: bool = False
     twist_angle: float = 0.0
     merge_result: bool = True
+    circular_profile_diameter: float | None = None
+
+
+class HelixParameters(BaseModel):
+    """Parameters for a helix or spiral built on a new circle sketch.
+
+    A constant-pitch helix has two of ``pitch_mm``, ``height_mm`` and
+    ``revolutions`` (the third follows); a spiral has ``pitch_mm`` (the gap
+    between turns) and ``revolutions``; a variable-pitch helix has
+    ``regions`` and ``first_pitch_mm``.
+
+    Attributes:
+        plane (str): The plane the base circle is drawn on, as
+            ``create_sketch`` takes it; the helix runs along its normal.
+        center_mm (list[float]): The circle's centre [x, y], mm, in the
+            plane's sketch coordinates.
+        diameter_mm (float): The circle's diameter (the helix's at its start).
+        pitch_mm (float | None): Distance between turns, mm.
+        height_mm (float | None): Length along the axis, mm.
+        revolutions (float | None): Number of turns.
+        spiral (bool): A flat spiral in the plane instead of a helix.
+        start_angle_deg (float): Where on the circle it starts, degrees.
+        clockwise (bool): SolidWorks' Clockwise option.
+        reverse_direction (bool): Run against the plane's normal.
+        taper_angle_deg (float): Taper; positive widens the helix.
+        hand (str | None): ``right`` or ``left``: build that hand, whichever
+            way SolidWorks' Clockwise turns out to go (overrides
+            ``clockwise``).
+        regions (list[list[float]] | None): Variable pitch: [revolutions,
+            height mm] counted from the start, the first [0, 0].
+        first_pitch_mm (float | None): A variable-pitch helix's pitch at its
+            start, mm.
+    """
+
+    plane: str = "Top"
+    center_mm: list[float] = Field(default_factory=lambda: [0.0, 0.0])
+    diameter_mm: float
+    pitch_mm: float | None = None
+    height_mm: float | None = None
+    revolutions: float | None = None
+    spiral: bool = False
+    start_angle_deg: float = 0.0
+    clockwise: bool = False
+    reverse_direction: bool = False
+    taper_angle_deg: float = 0.0
+    hand: str | None = None
+    regions: list[list[float]] | None = None
+    first_pitch_mm: float | None = None
 
 
 class LoftParameters(BaseModel):
@@ -3136,6 +3186,19 @@ class SolidWorksAdapter(ABC):
         return AdapterResult(
             status=AdapterResultStatus.ERROR,
             error="create_thread is not implemented by this adapter",
+        )
+
+    async def create_helix(
+        self, params: HelixParameters
+    ) -> AdapterResult[dict[str, Any]]:
+        """Make a helix or spiral on a new circle sketch.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: Error unless the adapter implements it.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="create_helix is not implemented by this adapter",
         )
 
     async def create_hole_wizard_hole(

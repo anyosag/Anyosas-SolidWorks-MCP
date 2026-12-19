@@ -86,6 +86,9 @@ class Support:
 #: tests alone.
 OFFLINE_FAMILIES = frozenset({"docs_discovery", "server_admin", "vba_generation"})
 
+#: Tools of other families that never call SolidWorks either (pure arithmetic).
+OFFLINE_TOOLS = frozenset({"calculate_spring"})
+
 _STABLE = Support(SupportLevel.STABLE)
 _UNCHECKED = Support(
     SupportLevel.EXPERIMENTAL, "not yet checked by a live test on real SolidWorks."
@@ -242,6 +245,9 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "create_reference_point": _STABLE,
     "create_revolve": _STABLE,
     "create_sweep": _STABLE,
+    "create_helix": _UNCHECKED,
+    "create_spring": _UNCHECKED,
+    "calculate_spring": _STABLE,
     "delete_feature": _STABLE,
     "edit_feature": _UNCHECKED,
     "create_hole_wizard_hole": _UNCHECKED,

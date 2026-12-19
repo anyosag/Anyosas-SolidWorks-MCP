@@ -17,6 +17,7 @@ from .base import (
     AdapterResult,
     AdapterResultStatus,
     ExtrusionParameters,
+    HelixParameters,
     LoftParameters,
     MassProperties,
     RevolveParameters,
@@ -2472,6 +2473,14 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
                 diameter_offset_mm,
                 start_offset_mm,
             ),
+        )
+
+    async def create_helix(
+        self, params: HelixParameters
+    ) -> AdapterResult[dict[str, Any]]:
+        """Make a helix or spiral using pool."""
+        return await self._execute_with_pool(
+            "create_helix", lambda adapter: adapter.create_helix(params)
         )
 
     async def create_hole_wizard_hole(

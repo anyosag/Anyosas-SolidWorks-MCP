@@ -24,7 +24,8 @@ GROUPS: dict[str, str] = {
     "checks, STEP/STL/image export, workflows, error recovery",
     "sketching": "splines, ellipses, text, outlines, many circles/lines/rectangles "
     "in one call, sketch patterns, mirror, offset",
-    "features": "loft, sweep, patterns, mirror, holes, threads, reference geometry, "
+    "features": "loft, sweep, helix, springs, patterns, mirror, holes, threads, "
+    "reference geometry, "
     "dimensions, "
     "editing, suppress/rollback, edge selection by rule",
     "assembly": "assemblies: components, mates, transforms, interference, clearance",

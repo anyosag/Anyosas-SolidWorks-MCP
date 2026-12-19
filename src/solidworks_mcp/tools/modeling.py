@@ -4,6 +4,8 @@ Provides tools for creating and manipulating SolidWorks models, including parts,
 assemblies, drawings, and features like extrusions, revolves, etc.
 """
 
+import math
+import time
 from collections import Counter
 from typing import Annotated, Any, Literal
 
@@ -14,6 +16,7 @@ from ..adapters.base import (
     AdapterResult,
     AdapterResultStatus,
     ExtrusionParameters,
+    HelixParameters,
     LoftParameters,
     RevolveParameters,
     SolidWorksAdapter,
@@ -278,6 +281,42 @@ def _add_warnings(reply: dict[str, Any], warnings: list[str]) -> dict[str, Any]:
     if texts:
         reply["warning"] = " ".join(texts)
     return reply
+
+
+#: How far apart the volume a spring's sweep added and its wire's may be.
+SPRING_VOLUME_SHARE = 0.02
+
+
+def _spring_warnings(
+    spring: dict[str, Any], helix: dict[str, Any], change: Any
+) -> list[str]:
+    """What ``create_spring``'s reply should say about the coil it built.
+
+    Args:
+        spring: The reply's ``spring``.
+        helix: The adapter's helix data (its ``warning``, if any).
+        change: The reply's ``measured_change``, or None.
+
+    Returns:
+        list[str]: A hand that came out wrong, and a sweep whose volume is not
+        the wire's (ground ends excepted: the cuts take some).
+    """
+    notes = [str(helix["warning"])] if helix.get("warning") else []
+    built = spring.get("hand_built")
+    if built is not None and built != spring["hand"]:
+        notes.append(f"SolidWorks built the coil {built}-handed, not {spring['hand']}.")
+    delta = change.get("volume_delta_mm3") if isinstance(change, dict) else None
+    wire = float(spring["wire_volume_mm3"])
+    if (
+        spring["ends"] != "closed_ground"
+        and isinstance(delta, int | float)
+        and abs(float(delta) - wire) > SPRING_VOLUME_SHARE * wire
+    ):
+        notes.append(
+            f"The sweep added {float(delta):g} mm³ but the wire is {wire:g} mm³: "
+            "check the coil (rebuild_model, verify_model)."
+        )
+    return notes
 
 
 def _with_closed(reply: dict[str, Any], result: Any) -> dict[str, Any]:
@@ -925,11 +964,256 @@ class CreateSweepInput(BaseModel):
         twist_angle (float): The twist angle value.
     """
 
-    path: str = Field(description="Name or ID of the sweep path")
+    path: str = Field(
+        description="The path: a sketch, or a curve feature such as a helix from create_helix"
+    )
     twist_along_path: bool = Field(default=False, description="Twist along path")
     twist_angle: float = Field(default=0.0, description="Twist angle in degrees")
     merge_result: bool = Field(default=True, description="Merge with existing geometry")
+    circular_profile_diameter_mm: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Sweep a circle of this diameter, mm, centred on the path: no profile "
+            "sketch needed (a wire, a spring, a pipe)"
+        ),
+    )
     expect: _Expect = _expect_field()
+
+
+def _one_coil_diameter(outer: float | None, mean: float | None, wire: float) -> float:
+    """The mean coil diameter from the outer or the mean one, whichever was given.
+
+    Raises:
+        ValueError: Both or neither, or a coil with no hole in it.
+    """
+    if (outer is None) == (mean is None):
+        raise ValueError("give outer_diameter_mm or mean_diameter_mm, one of them")
+    coil = mean if mean is not None else float(outer or 0.0) - wire
+    if coil <= wire:
+        raise ValueError(
+            f"the outer diameter must be more than twice the wire ({2 * wire:g} mm); "
+            f"the mean diameter more than the wire ({wire:g} mm)"
+        )
+    return coil
+
+
+_PLANE_FOR_HELIX = (
+    "Plane of the base circle (Front, Top, Right or a part plane); axis = its normal"
+)
+_CENTER_ON_PLANE = "Circle centre [x, y] in the plane's sketch coordinates, mm"
+
+
+class CreateHelixInput(BaseModel):
+    """Input schema for a helix or spiral on a new circle sketch.
+
+    Attributes:
+        plane (str): The plane the base circle is drawn on.
+        center (list[float]): The circle's centre in sketch [x, y], mm.
+        diameter_mm (float): The circle's diameter, mm.
+        pitch_mm (float | None): Distance between turns, mm.
+        height_mm (float | None): Length along the axis, mm.
+        revolutions (float | None): Number of turns.
+        spiral (bool): A flat spiral instead of a helix.
+        start_angle_deg (float): Where on the circle it starts.
+        clockwise (bool): SolidWorks' Clockwise option.
+        reverse_direction (bool): Run against the plane's normal.
+        taper_angle_deg (float): Taper; positive widens it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    plane: str = Field(default="Top", description=_PLANE_FOR_HELIX)
+    center: list[float] = Field(
+        default_factory=lambda: [0.0, 0.0],
+        min_length=2,
+        max_length=2,
+        description=_CENTER_ON_PLANE,
+    )
+    diameter_mm: float = Field(
+        gt=0, description="Circle diameter, mm: the helix's (at its start if tapered)"
+    )
+    pitch_mm: float | None = Field(
+        default=None,
+        gt=0,
+        description="Distance between turns, mm; give two of pitch_mm, height_mm, revolutions",
+    )
+    height_mm: float | None = Field(
+        default=None, gt=0, description="Length along the axis, mm"
+    )
+    revolutions: float | None = Field(
+        default=None, gt=0, description="Number of turns; may be fractional"
+    )
+    spiral: bool = Field(
+        default=False, description="A flat spiral (pitch_mm, revolutions) instead"
+    )
+    start_angle_deg: float = Field(default=0.0, description="Start angle, degrees")
+    clockwise: bool = Field(default=False, description="SolidWorks' Clockwise option")
+    reverse_direction: bool = Field(
+        default=False, description="Run against the plane's normal"
+    )
+    taper_angle_deg: float = Field(
+        default=0.0,
+        ge=-89,
+        le=89,
+        description="Taper, degrees: positive widens it, negative narrows it",
+    )
+
+    def parameters(self) -> HelixParameters:
+        """The adapter's parameters."""
+        return HelixParameters(
+            plane=self.plane,
+            center_mm=list(self.center),
+            diameter_mm=self.diameter_mm,
+            pitch_mm=self.pitch_mm,
+            height_mm=self.height_mm,
+            revolutions=self.revolutions,
+            spiral=self.spiral,
+            start_angle_deg=self.start_angle_deg,
+            clockwise=self.clockwise,
+            reverse_direction=self.reverse_direction,
+            taper_angle_deg=self.taper_angle_deg,
+        )
+
+    def model_post_init(self, __context: Any) -> None:
+        """Refuse what the helix check refuses, before any step of a workflow runs."""
+        from ..adapters.solidworks.helix import check_helix
+
+        check_helix(self.parameters())
+
+
+_WIRE = "Wire diameter d, mm"
+_OUTER = "Outer coil diameter, mm; or mean_diameter_mm"
+_MEAN = "Mean coil diameter D (outer minus wire), mm"
+_ENDS = "closed: a dead coil at each end; closed_ground: also cut flat; plain: none"
+
+
+class CreateSpringInput(BaseModel):
+    """Input schema for a helical compression spring modeled as a swept wire.
+
+    Attributes:
+        wire_diameter_mm (float): Wire diameter, mm.
+        outer_diameter_mm (float | None): Outer coil diameter, mm.
+        mean_diameter_mm (float | None): Mean coil diameter, mm.
+        pitch_mm (float): The active coils' pitch, mm.
+        active_coils (float): Active coils.
+        ends (str): plain, closed or closed_ground.
+        hand (str): right or left.
+        plane (str): The plane the spring stands on, centred on its origin.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    wire_diameter_mm: float = Field(gt=0, description=_WIRE)
+    outer_diameter_mm: float | None = Field(default=None, gt=0, description=_OUTER)
+    mean_diameter_mm: float | None = Field(default=None, gt=0, description=_MEAN)
+    pitch_mm: float = Field(
+        gt=0, description="Active coils' pitch, centre to centre, mm; over the wire"
+    )
+    active_coils: float = Field(ge=1, le=200, description="Active coils N_a")
+    ends: Literal["plain", "closed", "closed_ground"] = Field(
+        default="closed", description=_ENDS
+    )
+    hand: Literal["right", "left"] = Field(default="right", description="Coil hand")
+    plane: str = Field(
+        default="Top",
+        description="Plane it stands on, at its origin; axis = its normal",
+    )
+    expect: _Expect = _expect_field()
+
+    @property
+    def mean(self) -> float:
+        """The mean coil diameter, mm."""
+        return _one_coil_diameter(
+            self.outer_diameter_mm, self.mean_diameter_mm, self.wire_diameter_mm
+        )
+
+    def model_post_init(self, __context: Any) -> None:
+        """One coil diameter; a pitch that leaves the active coils apart.
+
+        Raises:
+            ValueError: The reason.
+        """
+        _ = self.mean
+        if self.pitch_mm <= self.wire_diameter_mm:
+            raise ValueError(
+                f"pitch_mm {self.pitch_mm:g} must be more than the wire "
+                f"{self.wire_diameter_mm:g} mm, or the active coils overlap"
+            )
+
+
+class CalculateSpringInput(BaseModel):
+    """Input schema for the compression-spring calculator.
+
+    Attributes:
+        wire_diameter_mm (float): Wire diameter, mm.
+        outer_diameter_mm (float | None): Outer coil diameter, mm.
+        mean_diameter_mm (float | None): Mean coil diameter, mm.
+        active_coils (float): Active coils.
+        ends (str): plain, closed or closed_ground.
+        shear_modulus_gpa (float): The wire's shear modulus, GPa.
+        pitch_mm (float | None): The active coils' pitch, mm.
+        free_length_mm (float | None): Free length, mm.
+        deflection_mm (float | None): Working deflection, mm.
+        length_mm (float | None): Working (compressed) length, mm.
+        force_n (float | None): Working force, N.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    wire_diameter_mm: float = Field(gt=0, description=_WIRE)
+    outer_diameter_mm: float | None = Field(default=None, gt=0, description=_OUTER)
+    mean_diameter_mm: float | None = Field(default=None, gt=0, description=_MEAN)
+    active_coils: float = Field(gt=0, description="Active coils N_a")
+    ends: Literal["plain", "closed", "closed_ground"] = Field(
+        default="closed", description=_ENDS
+    )
+    shear_modulus_gpa: float = Field(
+        default=69.0,
+        gt=0,
+        description="Shear modulus G, GPa: 69 stainless 302, 79.3 music wire",
+    )
+    pitch_mm: float | None = Field(
+        default=None, gt=0, description="Active coils' pitch, mm; or free_length_mm"
+    )
+    free_length_mm: float | None = Field(
+        default=None, gt=0, description="Free length, mm"
+    )
+    deflection_mm: float | None = Field(
+        default=None, ge=0, description="Working deflection, mm"
+    )
+    length_mm: float | None = Field(
+        default=None, gt=0, description="Working (compressed) length, mm"
+    )
+    force_n: float | None = Field(default=None, ge=0, description="Working force, N")
+
+    @property
+    def mean(self) -> float:
+        """The mean coil diameter, mm."""
+        return _one_coil_diameter(
+            self.outer_diameter_mm, self.mean_diameter_mm, self.wire_diameter_mm
+        )
+
+    def design(self) -> dict[str, Any]:
+        """``spring_design.design`` for these inputs."""
+        from ..utils.spring_design import design
+
+        return design(
+            self.wire_diameter_mm,
+            self.mean,
+            self.active_coils,
+            self.ends,
+            self.shear_modulus_gpa,
+            pitch=self.pitch_mm,
+            length=self.free_length_mm,
+            deflection=self.deflection_mm,
+            working_length=self.length_mm,
+            force=self.force_n,
+        )
+
+    def model_post_init(self, __context: Any) -> None:
+        """Refuse what the calculator refuses (a pair given twice, no hole)."""
+        self.design()
 
 
 class CreateLoftInput(BaseModel):
@@ -3947,17 +4231,18 @@ async def register_modeling_tools(
 
     @mcp.tool()
     async def create_sweep(input_data: CreateSweepInput) -> dict[str, Any]:
-        """Sweep a closed profile sketch along a path sketch to make a solid (Insert > Boss/Base > Sweep).
+        """Sweep a closed profile sketch, or a circle, along a path to make a solid (Insert > Boss/Base > Sweep).
 
-        Draw the closed profile and the open path as two sketches first. The profile is
-        the sketch you closed last that isn't the path. Needs: an open part with both
-        sketches. Changes: adds a Sweep feature. Returns: `sweep` with `name`, `path`,
-        `twist_along_path` and `twist_angle`.
+        The path is an open sketch or a curve such as a helix (`create_helix`). With
+        `circular_profile_diameter_mm` a circle of that diameter is swept and no
+        profile sketch is needed; otherwise the profile is the sketch you closed last
+        that isn't the path. Needs: an open part with the path (and the profile).
+        Changes: adds a Sweep feature. Returns: `sweep` with `name`, `path`, `profile`
+        and the twist.
 
         Args:
-            input_data: The sweep. `path` (the path sketch's name) is required;
-                `twist_along_path`, `twist_angle` (degrees) and `merge_result` have
-                defaults; `expect` is optional.
+            input_data: The sweep. `path` is required; the circle, the twist and
+                `merge_result` have defaults; `expect` is optional.
 
         Returns:
             dict[str, Any]: The created sweep.
@@ -3968,22 +4253,289 @@ async def register_modeling_tools(
             twist_along_path=input_data.twist_along_path,
             twist_angle=input_data.twist_angle,
             merge_result=input_data.merge_result,
+            circular_profile_diameter=input_data.circular_profile_diameter_mm,
         )
         result = await adapter.create_sweep(params)
         require_success(result, context="Failed to create sweep")
         feature = result.data
+        applied = _result_value(feature, "parameters", default={})
+        circle = input_data.circular_profile_diameter_mm
+        profile = (
+            f"circle Ø{circle:g} mm"
+            if circle is not None
+            else (applied.get("profile") if isinstance(applied, dict) else None)
+        )
         reply = {
             "status": "success",
             "message": f"Created sweep: {_result_value(feature, 'feature_name', 'name', default='Sweep')}",
             "sweep": {
                 "name": _result_value(feature, "feature_name", "name", default="Sweep"),
                 "path": input_data.path,
+                "profile": profile,
                 "twist_along_path": input_data.twist_along_path,
                 "twist_angle": input_data.twist_angle,
             },
             "execution_time": result.execution_time,
         }
         return await _expected(reply, input_data.expect)
+
+    @mcp.tool()
+    async def create_helix(input_data: CreateHelixInput) -> dict[str, Any]:
+        """Draw a helix or flat spiral curve on a new circle sketch (Insert > Curve > Helix/Spiral).
+
+        Use it as a sweep path (`create_sweep`; `circular_profile_diameter_mm` for a
+        round wire); for a spring use `create_spring`. It runs along the plane's
+        normal from the circle. Give two of `pitch_mm`, `height_mm` and `revolutions`.
+        Needs: an open part. Changes: adds a sketch and a Helix/Spiral feature.
+        Returns: `helix` with `name`, pitch, height, turns, `axis`, and `start_mm`,
+        `end_mm` and `hand` read from the curve.
+
+        Args:
+            input_data: The helix. `diameter_mm` and two of pitch, height and turns
+                are required.
+
+        Returns:
+            dict[str, Any]: The helix made.
+        """
+        input_data = normalize_input(input_data, CreateHelixInput)
+        result = await adapter.create_helix(input_data.parameters())
+        require_success(result, context="Failed to create the helix")
+        data = dict(result.data or {})
+        warning = data.pop("warning", None)
+        kind = "spiral" if data.get("kind") == "spiral" else "helix"
+        sizes = [
+            text.format(data[key])
+            for key, text in (
+                ("revolutions", "{:g} turns"),
+                ("pitch_mm", "pitch {:g} mm"),
+                ("height_mm", "{:g} mm tall"),
+            )
+            if isinstance(data.get(key), int | float)
+        ]
+        reply: dict[str, Any] = {
+            "status": "success",
+            "message": (
+                f"Created {kind} {data.get('name')} ({', '.join(sizes)}), "
+                f"Ø{input_data.diameter_mm:g} mm on {data.get('plane')}"
+            ),
+            "helix": data,
+            "execution_time": result.execution_time,
+        }
+        if warning:
+            reply["warning"] = warning
+        return reply
+
+    async def _remove_features(names: list[str]) -> None:
+        """Delete what a failed spring made, last first, each with its sketch."""
+        for name in reversed(names):
+            await adapter.delete_feature(name, delete_absorbed=True)
+
+    async def _grind_spring_ends(
+        input_data: CreateSpringInput, helix: dict[str, Any], made: list[str]
+    ) -> AdapterResult[Any] | None:
+        """Cut both ends of the spring flat at its centreline's ends.
+
+        Each cut is sketched on a plane one wire diameter beyond an end, so all
+        the spring lies on one side of it and the cut goes toward it, one wire
+        diameter deep (the cut's own side choice; nothing assumes which way
+        the plane's normal points).
+
+        Returns:
+            AdapterResult | None: The first step that failed, or None.
+        """
+        wire = input_data.wire_diameter_mm
+        reach = (input_data.mean + wire) / 2.0 + wire
+        axis = helix.get("axis") or {}
+        for offset in (-wire, float(helix.get("height_mm") or 0.0) + wire):
+            plane = await adapter.create_reference_plane(
+                str(helix.get("plane") or input_data.plane), offset=offset
+            )
+            if not plane.is_success:
+                return plane
+            plane_name = str((plane.data or {}).get("name"))
+            made.append(plane_name)
+            opened = await adapter.create_sketch(plane_name)
+            if not opened.is_success:
+                return opened
+            sketch = (
+                opened.data.get("sketch_name") or opened.data.get("name")
+                if isinstance(opened.data, dict)
+                else opened.data
+            )
+            made.append(str(sketch))
+            at = (
+                sketch_point((opened.metadata or {}).get("axes"), axis["point_mm"])
+                if axis.get("point_mm")
+                else None
+            ) or (0.0, 0.0)
+            circle = await adapter.add_circle(float(at[0]), float(at[1]), reach)
+            await adapter.exit_sketch()
+            if not circle.is_success:
+                return circle
+            cut = await adapter.create_cut_extrude(
+                ExtrusionParameters(
+                    depth=wire,
+                    end_condition="Blind",
+                    merge_result=False,
+                    feature_scope=False,
+                    auto_select=True,
+                    sketch_name=str(sketch),
+                )
+            )
+            if not cut.is_success:
+                return cut
+            made.append(str(_result_value(cut.data, "feature_name", "name")))
+        return None
+
+    @mcp.tool()
+    async def create_spring(input_data: CreateSpringInput) -> dict[str, Any]:
+        """Model a helical compression spring: a round wire swept along a helix, closed or ground ends.
+
+        Closed ends add a dead coil at each end at pitch = wire; ground ends are also
+        cut flat. Free length is `calculate_spring`'s, which gives rate and stresses.
+        Best in a new part. Needs: an open part. Changes: adds a Helix/Spiral and a
+        Sweep body (ground: two planes, two cuts); a failed call removes them.
+        Returns: `spring` (coils, `free_length_mm`, `wire_volume_mm3`, `helix`,
+        `sweep`, `hand_built`) and `measured_change` (volume before and after).
+
+        Args:
+            input_data: The spring. Wire, one coil diameter, `pitch_mm` and
+                `active_coils` are required.
+
+        Returns:
+            dict[str, Any]: The spring made.
+        """
+        from ..utils import spring_design
+
+        input_data = normalize_input(input_data, CreateSpringInput)
+        wire, mean, pitch = (
+            input_data.wire_diameter_mm,
+            input_data.mean,
+            input_data.pitch_mm,
+        )
+        coils, ends = input_data.active_coils, input_data.ends
+        rows = spring_design.coil_rows(wire, pitch, coils, ends)
+        shape: dict[str, Any] = (
+            {"pitch_mm": pitch, "revolutions": coils}
+            if ends == "plain"
+            else {"regions": rows, "first_pitch_mm": wire}
+        )
+        before = await _read_summary(adapter, before_feature=True)
+        helix = await adapter.create_helix(
+            HelixParameters(
+                plane=input_data.plane,
+                diameter_mm=mean,
+                hand=input_data.hand,
+                **shape,
+            )
+        )
+        require_success(helix, context="Failed to make the spring's helix")
+        coil = dict(helix.data or {})
+        made = [str(coil.get("name"))]
+        sweep = await adapter.create_sweep(
+            SweepParameters(
+                path=made[0], circular_profile_diameter=wire, merge_result=False
+            )
+        )
+        if not sweep.is_success:
+            await _remove_features(made)
+        require_success(sweep, context="Failed to sweep the wire along the helix")
+        sweep_name = str(_result_value(sweep.data, "feature_name", "name"))
+        made.append(sweep_name)
+        failed = (
+            await _grind_spring_ends(input_data, coil, made)
+            if ends == "closed_ground"
+            else None
+        )
+        if failed is not None:
+            await _remove_features(made)
+            require_success(failed, context="Failed to grind the spring's ends")
+        after = await _read_summary(adapter) if before is not None else None
+        first_pitch = pitch if ends == "plain" else wire
+        length = spring_design.centreline_length(rows, first_pitch, mean)
+        free = spring_design.free_length(pitch, coils, wire, ends)
+        spring: dict[str, Any] = {
+            "wire_diameter_mm": wire,
+            "mean_diameter_mm": round(mean, 4),
+            "outer_diameter_mm": round(mean + wire, 4),
+            "inner_diameter_mm": round(mean - wire, 4),
+            "pitch_mm": pitch,
+            "active_coils": coils,
+            "total_coils": spring_design.total_coils(coils, ends),
+            "ends": ends,
+            "hand": input_data.hand,
+            "hand_built": coil.get("hand"),
+            "free_length_mm": round(free, 4),
+            "wire_length_mm": round(length, 3),
+            "wire_volume_mm3": round(length * math.pi * wire**2 / 4.0, 3),
+            "helix": coil.get("name"),
+            "sweep": sweep_name,
+            "axis": coil.get("axis"),
+        }
+        if ends == "closed_ground":
+            spring["grind_features"] = made[2:]
+        reply: dict[str, Any] = {
+            "status": "success",
+            "message": (
+                f"Created a {input_data.hand}-hand spring {sweep_name}: wire "
+                f"Ø{wire:g} mm, OD {mean + wire:g} mm, {coils:g} active of "
+                f"{spring['total_coils']:g} coils, {ends} ends, free length "
+                f"{free:g} mm"
+            ),
+            "spring": spring,
+            "execution_time": sweep.execution_time,
+        }
+        reply = _attach_measured_change(reply, before, after)
+        reply = _add_warnings(
+            reply, _spring_warnings(spring, coil, reply.get("measured_change"))
+        )
+        return await _expected(reply, input_data.expect, after)
+
+    @mcp.tool()
+    async def calculate_spring(input_data: CalculateSpringInput) -> dict[str, Any]:
+        """Size a helical compression spring without SolidWorks: rate, lengths, force, Wahl-corrected stress.
+
+        k = G d^4 / (8 D^3 N_a). `pitch_mm` or `free_length_mm` gives the lengths
+        and the load at solid; one working point (`deflection_mm`, `length_mm` or
+        `force_n`) its force and stress. G defaults to stainless 302. Read-only.
+        Returns: `spring` with `rate_n_per_mm`, `wahl_factor`, `total_coils`,
+        `solid_height_mm`, `free_length_mm`, `at_solid`, `at_load`, and a
+        `warning` for an awkward index or coil count, buckling or a load past solid.
+
+        Args:
+            input_data: The spring. Wire, one coil diameter and `active_coils` are
+                required.
+
+        Returns:
+            dict[str, Any]: The spring's numbers.
+        """
+        started = time.perf_counter()
+        input_data = normalize_input(input_data, CalculateSpringInput)
+        spring = input_data.design()
+        warnings = spring.pop("warnings")
+        load = spring.get("at_load")
+        message = (
+            f"Rate {spring['rate_n_per_mm']:g} N/mm"
+            + (
+                f", free length {spring['free_length_mm']:g} mm"
+                if "free_length_mm" in spring
+                else ""
+            )
+            + f", solid height {spring['solid_height_mm']:g} mm"
+            + (
+                f"; {load['force_n']:g} N and {load['shear_stress_mpa']:g} MPa at "
+                f"{load['deflection_mm']:g} mm deflection"
+                if load
+                else ""
+            )
+        )
+        reply: dict[str, Any] = {
+            "status": "success",
+            "message": message,
+            "spring": spring,
+            "execution_time": round(time.perf_counter() - started, 6),
+        }
+        return _add_warnings(reply, warnings)
 
     @mcp.tool()
     async def create_loft(input_data: CreateLoftInput) -> dict[str, Any]:

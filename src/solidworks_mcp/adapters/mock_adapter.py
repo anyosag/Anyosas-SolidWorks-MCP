@@ -2902,16 +2902,28 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         await asyncio.sleep(self._delays["feature_operation"])
         self._operation_count += 1
 
+        circle = getattr(params, "circular_profile_diameter", None)
+        if circle is not None and not circle > 0:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=(
+                    "Invalid request: circular_profile_diameter must be positive, "
+                    f"not {circle}"
+                ),
+            )
         feature_id = f"Boss-Sweep{len(self._features) + 1}"
+        parameters: dict[str, Any] = {
+            "path": params.path,
+            "twist_along_path": params.twist_along_path,
+            "twist_angle": params.twist_angle,
+        }
+        if circle is not None:
+            parameters["circular_profile_diameter"] = float(circle)
         feature = SolidWorksFeature(
             name=feature_id,
             type="Sweep",
             id=str(uuid.uuid4()),
-            parameters={
-                "path": params.path,
-                "twist_along_path": params.twist_along_path,
-                "twist_angle": params.twist_angle,
-            },
+            parameters=parameters,
             properties={"created": datetime.now().isoformat(), "mock": True},
         )
 
@@ -8647,6 +8659,57 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             )
         except ValueError as exc:
             return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
+        return AdapterResult(status=AdapterResultStatus.SUCCESS, data=data)
+
+    async def create_helix(self, params: Any) -> AdapterResult[dict[str, Any]]:
+        """Mock a helix: the live checks, a base sketch and a Helix feature, no curve.
+
+        The mock has no geometry, so the ends and the hand read from the curve
+        are None, as the live adapter leaves them when it can't read them.
+        """
+        from .solidworks import helix
+
+        guard = self._mock_doc_error({"Part"}, "create_helix")
+        if guard is not None:
+            return guard
+        try:
+            numbers = helix.check_helix(params)
+        except ValueError as exc:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
+        opened = await self.create_sketch(params.plane)
+        if not opened.is_success:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=opened.error)
+        sketch = str((opened.data or {}).get("name"))
+        await self.exit_sketch()
+        count = sum(1 for f in self._features.values() if f.type == helix.HELIX_TYPE)
+        name = self._mock_add_named_feature(
+            f"Helix/Spiral{count + 1}", helix.HELIX_TYPE, sketch_name=sketch
+        )
+        clockwise = (
+            bool(params.clockwise)
+            if params.hand is None
+            else helix.clockwise_for(params.hand, params.reverse_direction)
+        )
+        data: dict[str, Any] = {
+            "name": name,
+            "sketch": sketch,
+            "plane": (opened.metadata or {}).get("plane") or params.plane,
+            **numbers,
+            "diameter_mm": float(params.diameter_mm),
+            "start_angle_deg": float(params.start_angle_deg),
+            "clockwise": clockwise,
+            "reverse_direction": bool(params.reverse_direction),
+            "taper_angle_deg": float(params.taper_angle_deg),
+            "axis": helix.axis_of(
+                (opened.metadata or {}).get("axes"), params.center_mm
+            ),
+            "start_mm": None,
+            "end_mm": None,
+            "hand": None,
+        }
+        if numbers["kind"] == "variable":
+            data["regions"] = [list(row) for row in params.regions]
+            data["first_pitch_mm"] = float(params.first_pitch_mm)
         return AdapterResult(status=AdapterResultStatus.SUCCESS, data=data)
 
     async def create_hole_wizard_hole(
