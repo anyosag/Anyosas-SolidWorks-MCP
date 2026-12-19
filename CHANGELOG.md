@@ -27,6 +27,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The server says which code it runs.** Its version is the release plus
+  the commit of its checkout, e.g. `1.7.0+737.gf648dc2` (`.dirty` when files
+  under `src/solidworks_mcp` differ from the commit); every merge changes it.
+  It shows in the MCP handshake (`serverInfo.version`), in one startup log
+  line, and in the new core tool `server_info`, which needs no SolidWorks and
+  adds `checkout_head` when the checkout has moved on since the server
+  started. After a hot reload the relay's log and the `reload_mcp_server`
+  reply name the new version. The release version is read from
+  `pyproject.toml` alone; `src/utils/bump_version.py X.Y.Z` sets it and
+  `server.json` for a release.
+- **From the GlauCO pump session (2026-12-19).** Each new tool is
+  experimental until its probe (`tests/scripts/probe_glauco_*.py`) passes
+  live; the live results are given with each.
+  - **`import_model`** (files) brings a STEP, IGES, Parasolid or STL file in
+    as a new part saved as .SLDPRT, as bodies of the active part, or as a
+    component of the active assembly, through `ISldWorks.LoadFile4` with 3D
+    Interconnect off and a STEP assembly mapped to one multibody part; the
+    user's import options are put back after each call. The file is checked
+    first (readable, its format, an STL's mesh; a solid mesh over
+    `max_triangles` is refused), and an existing .SLDPRT is never replaced
+    without `overwrite`. STL has no units: `stl_units` (default mm) and
+    `stl_kind` (solid, surface or graphics). Live: 41/41.
+  - **`set_appearance` and `get_appearance`** (engineering): colour and
+    transparency of a part, one of its bodies, or one assembly component
+    (whose part file keeps its own), from a hex value, [r, g, b] or a preset
+    (clear, steel, aluminum, brass, black, white, red, orange, yellow, green,
+    blue), read back after every write. **`replace_component`** (assembly)
+    puts another part or sub-assembly file in a top-level component's place,
+    keeps its position, and names the mates that failed to reattach or were
+    removed. Live: 29/29.
+  - **`cross_section`** (analysis) cuts the active part, or an assembly's
+    components, by a plane on temporary bodies and gives each outline's
+    area, perimeter, box and holes, and with an `axis` each outline's least
+    and greatest radius from it. Lines and arcs are exact; other curves (the
+    ellipses of an oblique cut) come from points and say `exact: false`. The
+    loops are checked against SolidWorks' face areas (`check_mm2`). Live:
+    28/28 (tube and arcs after the fix below).
+  - **`linear_travel`** (assembly) slides a body or component along a
+    direction and reports, each way, the first contact, what it hit and the
+    face, and the free travel; it crosses free space in one jump using the
+    measured gap and puts the component back. **`enclosed_volume`**
+    (assembly) measures the cavities components (or a part's bodies) close
+    between them, each with its volume, box and centre, and calls none closed
+    a leak. Live: 23/23.
+  - **`create_helix`** (features) draws a helix or flat spiral from two of
+    pitch, height and turns, with start angle, clockwise, reverse and taper,
+    and reads the curve's start, end and hand back. **`create_spring`** sweeps
+    a round wire along a helix: plain, closed (variable pitch) or closed and
+    ground ends, right or left hand, with its free length, wire volume and
+    the hand built. **`calculate_spring`** gives rate, solid height, free
+    length, force and Wahl-corrected stress without SolidWorks.
+    `create_sweep` takes a helix or other curve as its path, and
+    `circular_profile_diameter_mm` sweeps a circle with no profile sketch.
+    Live: 37/37.
+  - **Configurations.** `manage_configurations` (files) adds (a copy of the
+    active one, made active), activates, renames and deletes configurations,
+    and `list_configurations` says which is `active`. `set_dimension`,
+    `get_dimension` and `suppress_feature` take `configurations` ("this",
+    "all" or names) and reply `by_configuration`, so a dimension, a distance
+    or angle mate's value, or a feature's, mate's or component's suppression
+    can differ by configuration. `add_mate` returns the mate's `name`, and
+    for distance and angle mates its `dimension`. Live: the assembly check
+    11/11.
+  - **`open_model` checks references before it waits on a dead share.** Each
+    network host in the saved reference paths (UNC or a mapped drive) is
+    tried on port 445 within `SOLIDWORKS_MCP_SHARE_TIMEOUT_SECONDS` (default
+    2; 0 turns it off). An open that would wait on one is refused at once
+    (`host_unreachable`) unless `missing_references` is `"skip"` (an
+    assembly in Large Design Review with the components that are there
+    loaded, a drawing in detailing mode; "Search file locations" and "Load
+    referenced documents" are off for the open and put back) or `"search"`.
+    `list_references` lists `unreachable` paths without reading them.
+  - **No commands into SolidWorks' low-memory box.** While SolidWorks shows
+    "Your system is running critically low on committed memory", which Esc
+    and `WM_CLOSE` don't close and which comes back with every command (28
+    stacked on 2026-12-19, then SolidWorks crashed), calls are refused with
+    `solidworks_low_memory`, quoting the box. Answer it in SolidWorks (No is
+    its advice) and free memory.
 - **`execute_workflow` takes `skip_repeated_saves`** (off by default). A step
   that saves a document in place is skipped, with status `skipped` and the
   step that saves for it, when a later step makes the same save and only
@@ -238,6 +316,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`export_image` steps in `execute_workflow` summaries** are the
+  message, the file check's verdict (`format_ok`, `size_px`) and the time,
+  under half their old size, with the path once instead of three times;
+  `detail: "full"` keeps the whole reply.
+- **`list_features` with `max_assembly_depth: 0`** lists the assembly's own
+  tree only (it listed every component's features, 259 rows in the GlauCO
+  session); a negative depth is refused.
+- **`close_model` with `close_leftovers`** also closes the parts the closed
+  assembly held when they have windows of their own, unless they have
+  unsaved changes or another open document uses them (`leftovers.in_use`),
+  and names what it closed. It had reported "closed 0" with the parts still
+  open.
 - **`execute_workflow` checks every step before running any**, and returns
   all the problems at once with each tool's fields; a step may be written
   `{"add_circle": {...}}`, and `arguments` need no `input_data` wrapper. Its
@@ -409,6 +499,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Thread revolutions read as millimetres.** A dimension whose type
+  SolidWorks doesn't name was taken as a length, so a SweepThread's D5 of 3
+  turns read 3000 mm. A dimension is now also judged by its display
+  dimension (angular) and by whether `Value` equals `SystemValue`; such a
+  dimension is a `number` with no unit in `get_feature_definition`,
+  `get_dimension`, `set_dimension` and `list_model_dimensions`.
+- **`set_dimension` with `configurations: "all"`** left a configuration
+  that held its own value unchanged (live: Pressed stayed 6 mm when 8 was
+  set in all); `SetSystemValue3`'s "all configurations" skips such a one.
+  Each configuration still at its old value is now set again by name and
+  read back.
+- **`suppress_feature` on a component** no longer reports a false failure
+  when no configurations are given.
+- **`cross_section` read a slot's half circle wrong** (47.85 mm² instead of
+  76.27). `ICurve.Evaluate2` at the edge's `GetCurveParams2` range misses
+  every edge on SOLIDWORKS 2026 (COM pitfall #67); points are now read with
+  `IEdge.Evaluate2` or a range checked against the edge's ends and middle,
+  and a half circle's side is picked by which middle the edge holds.
+- **`add_mate`'s walk to its new mate** stops at the first entry whose type
+  isn't text. On test mocks the walk never ended, and one test worker grew
+  to 69 GB, which took the machine's memory and crashed SolidWorks.
 - **A circular pattern or mirror of a small feature on a big part succeeds.**
   Both took a volume change under 0.01 % of the part (0.1 % for a mirror)
   for "nothing", so rings of 0.5 mm wells on MMPLA_Base_v38 (about

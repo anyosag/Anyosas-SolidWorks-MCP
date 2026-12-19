@@ -50,7 +50,7 @@ Measure the active part or assembly's mass properties: volume, surface area, mas
 
 ### `check_interference`
 
-Find where the components of the active assembly overlap (Tools > Interference Detection).
+Find where the components of the active assembly overlap, without SolidWorks' Interference Detection on screen.
 
 **Prerequisite:** Active assembly
 
@@ -60,7 +60,7 @@ Find where the components of the active assembly overlap (Tools > Interference D
 |-----------|------|----------|---------|-------------|
 | `assembly_path` | `str?` | — | `None` | Assembly path alias |
 | `include_hidden` | `bool` | — | `False` | Check hidden components too; by default they are left out, as in SolidWorks' own Interference Detection |
-| `components` | `List[str]` | ✅ | `` | List of component names to check for interference |
+| `components` | `List[str]` | ✅ | `` | Components to report: one gives its interferences, two or more those between them |
 
 **Sample call:**
 
@@ -254,9 +254,7 @@ Measure the active part's volume, and mass, above and below a plane, without cut
 
 Cut the active part, or an assembly's components, by a plane and measure the section exactly.
 
-Each outline (loop) of the section comes with its area, perimeter and box, whether it is a hole and which loop it lies inside; with `axis`, its least and greatest distance from that axis (a tube cut square: its two radii). It cuts temporary copies of the bodies, so nothing in the document changes; an assembly's section is in the assembly's coordinates. Lines and arcs are measured exactly; other curves (an ellipse from an oblique cut) from points along them (`exact: false`). `check_mm2` compares the loops with SolidWorks' own face areas.
-
-**Prerequisite:** An open part or assembly with solid bodies
+**Prerequisite:** SolidWorks running
 
 **Parameters:**
 
@@ -265,18 +263,14 @@ Each outline (loop) of the section comes with its area, perimeter and box, wheth
 | `plane` | `str?` | — | `None` | A reference plane's name, e.g. 'Top Plane' or 'Section A' (Top, Front and Right work too) |
 | `point_mm` | `List[float]?` | — | `None` | Instead of plane: a point on it, [x, y, z] mm |
 | `normal` | `str | List[float]?` | — | `None` | With point_mm: the plane's normal, 'x', 'y', 'z', '-x', '-y', '-z' or [x, y, z] |
-| `axis` | `str | List[float]?` | — | `None` | Also give each outline's least and greatest distance from this axis (its radii): the axis' direction |
+| `axis` | `str | List[float]?` | — | `None` | Also each outline's least and greatest distance from this axis (its radii): its direction, 'x', 'y', 'z' or [x, y, z] |
 | `axis_point_mm` | `List[float]?` | — | `None` | With axis: a point on it, [x, y, z] mm; the origin by default |
-| `include` | `List[str]?` | — | `None` | Only these: bodies in a part or components in an assembly; all by default |
+| `include` | `List[str]?` | — | `None` | Only these bodies (part, `list_bodies`) or components (assembly, `list_components`); all by default |
 
 **Sample call:**
 
 ```json
-{
-  "point_mm": [0, 20, 0],
-  "normal": "y",
-  "axis": "y"
-}
+{}
 ```
 
 ---

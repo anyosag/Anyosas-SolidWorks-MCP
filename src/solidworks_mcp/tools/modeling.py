@@ -810,10 +810,10 @@ class OpenModelInput(BaseModel):
     missing_references: Literal["skip", "search"] | None = Field(
         default=None,
         description=(
-            "'skip' opens without looking for missing referenced files; 'search' "
-            "waits. Unset, an open that would wait on a network host that doesn't "
-            "answer is refused. Skipping, an assembly loads the components that "
-            "are there and a drawing opens without its models"
+            "'skip': open without missing references; 'search': wait for them. "
+            "Unset, an open that would wait on a dead network host is refused. "
+            "Skipping, an assembly loads the components that are there and a "
+            "drawing opens without its models"
         ),
     )
 
@@ -3417,19 +3417,18 @@ async def register_modeling_tools(
         """Open a part, assembly or drawing from disk and make it the active document.
 
         Use it to start work on an existing file. To switch to a document that is
-        already open, use `activate_document`. With `read_only: true` it opens the
-        file so SolidWorks saves nothing over it, to inspect someone's file safely
-        (`get_feature_definition`, `get_sketch`). References on a network host that
-        doesn't answer refuse the open (`host_unreachable`) unless
-        `missing_references` is set. Needs: the file on disk (a vault file must be
-        checked out). Changes: opens the document; nothing is written. Returns:
-        `model` with `title`, `type`, `path`, `configuration` and `read_only` (read
-        back from SolidWorks); `summary` of its tree (`features`, `by_type`, the
-        `last` 5, a part's `bodies`); `open_documents` (those with a window: `title`,
-        `type`, `active`, `modified`); `references` (any `missing`, `unreachable`,
-        `skipped`); and a `warning` quoting a dialog SolidWorks showed (and the
-        server cancelled) when the file opened anyway, when a read-only open found
-        it already open for editing, or when references are missing.
+        already open, use `activate_document`. With `read_only: true` SolidWorks
+        saves nothing over the file, to inspect someone's file safely
+        (`get_feature_definition`, `get_sketch`). A reference on a dead network
+        host refuses the open (`host_unreachable`) unless `missing_references`.
+        Needs: the file on disk (a vault file must be checked out). Changes: opens
+        the document; nothing is written. Returns: `model` with `title`, `type`,
+        `path`, `configuration` and `read_only`; `summary` of its tree
+        (`features`, `by_type`, the `last` 5, a part's `bodies`); `open_documents`
+        (those with a window: `title`, `type`, `active`, `modified`);
+        `references` (any `missing`, `unreachable`, `skipped`); and a `warning`
+        quoting a dialog the server cancelled when the file opened anyway, when a
+        read-only open found it open for editing, or when references are missing.
 
         Args:
             input_data: The file. `file_path` (.sldprt, .sldasm or .slddrw) is
@@ -3657,11 +3656,10 @@ async def register_modeling_tools(
         """Close the active document, saving it first only if asked.
 
         Use it when you are done with a document. Unsaved changes are lost unless `save`
-        is on. With `close_leftovers` it also closes parts SolidWorks still has loaded
-        with no window and no open document using them (left by a closed assembly; their
-        `~$` lock files stay until then), and the closed assembly's parts even with a
-        window, never one with unsaved changes or that another open document uses;
-        `list_open_documents` with `check_hidden` shows them first. Needs: an open,
+        is on. With `close_leftovers` it also closes parts a closed assembly left
+        loaded, with or without a window, never one with unsaved changes or that
+        another open document uses; `list_open_documents` with `check_hidden`
+        shows them first. Needs: an open,
         active document, unless `keep_active`. Changes: closes the document, and with
         `save` writes it first, without SolidWorks dialogs; a save that fails, or that
         would overwrite the user's own modified part files (`confirmation_required`),

@@ -348,6 +348,43 @@ updated 2026-04-24.
   next check. New loops that make many COM calls should call
   `limits.check("doing what")` between them.
 
+### 18. Which code is a session's server running?
+
+- **Check:** call `server_info` (core group; needs no SolidWorks). `version` is
+  `<release>+<commits>.g<sha>[.dirty]`, e.g. `1.7.0+737.gf648dc2`; compare the
+  sha with `git -C <checkout> log -1 --oneline`. `.dirty` means files under
+  `src/solidworks_mcp` differ from that commit, and `checkout_head` appears
+  when the checkout has moved on since the server started. The server log's
+  `Starting SolidWorks MCP Server <version> (...)` line says the same.
+- **After a hot reload** the client's `serverInfo.version` is still the first
+  server's; the `reload_mcp_server` reply and `server_info` name the running
+  one. The relay reloads only when files under `src/solidworks_mcp` change,
+  so a docs- or tests-only merge leaves the old commit (same code).
+- **Release version:** `pyproject.toml` (read by `version.py`) and
+  `server.json`; `python src/utils/bump_version.py X.Y.Z` sets both.
+
+### 19. A tool returns `host_unreachable`
+
+- **Cause:** the file, or files it references, are on a network host (UNC
+  share or mapped drive) that didn't answer on port 445 within
+  `SOLIDWORKS_MCP_SHARE_TIMEOUT_SECONDS` (default 2; `0` turns the check off).
+  SolidWorks would wait about 220 s on each such file. Nothing was opened.
+- **Fix:** `open_model` with `missing_references: "skip"` (an assembly opens
+  in Large Design Review with the components that are there; a drawing in
+  detailing mode), or `"search"` to wait. `list_references` names the files
+  (`unreachable`). Check the VPN or share.
+
+### 20. A tool returns `solidworks_low_memory`, or every open fails at once
+
+- **Cause:** SolidWorks shows "Your system is running critically low on
+  committed memory... continue?". Esc and `WM_CLOSE` don't close it, and
+  every command sent adds another (28 stacked on 2026-12-19, then SolidWorks
+  crashed). The server refuses calls while one is open.
+- **Fix:** answer it in SolidWorks (No is its advice); it is a task dialog,
+  so a script must send `TDM_CLICK_BUTTON` with `IDNO` (7), not `BM_CLICK`.
+  Then free memory: find the process holding it (Windows logs a "low virtual
+  memory" event naming it), close documents, and keep test runs at `-n 4`.
+
 > **Full COM pitfall catalogue for LLM agents:** `docs/agents/com-api-pitfalls.md`
 
 ### Decision order when starting a debug session

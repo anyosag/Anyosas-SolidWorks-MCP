@@ -23,11 +23,18 @@ _SCRIPT = Path(__file__).resolve().parents[2] / "src" / "utils" / "measure_tool_
 #: circles as rows in one call instead of 40 ``add_circle`` steps), and the
 #: feature tools' ``expect``, add_mate's ``check_interference`` and the
 #: document tools' ``open_documents`` (about 2,350, to save the read an agent
-#: made in the next turn): 248,651 (112,618 + 136,033) merged.
-TOTAL_BUDGET = 250_000
+#: made in the next turn): 248,651 (112,618 + 136,033) merged. The GlauCO
+#: pump session's requests (2026-12-19) added eleven tools outside core
+#: (import_model, set_/get_appearance, replace_component, cross_section,
+#: linear_travel, enclosed_volume, create_helix, create_spring,
+#: calculate_spring, manage_configurations), `configurations` on three tools
+#: and `server_info` in core: 273,834 (122,574 + 151,260). Only the groups an
+#: agent enables are listed; core stays under CORE_BUDGET.
+TOTAL_BUDGET = 275_000
 #: Characters of the input schemas alone, measured at 136,033 (the
-#: ``expect`` field of eleven feature tools is most of their growth).
-SCHEMA_BUDGET = 137_000
+#: ``expect`` field of eleven feature tools is most of their growth), then
+#: 151,260 with the GlauCO tools.
+SCHEMA_BUDGET = 152_000
 #: Characters of the core group, measured at 67,500.
 CORE_BUDGET = 69_000
 

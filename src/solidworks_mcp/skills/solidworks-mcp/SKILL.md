@@ -72,6 +72,28 @@ the degrees between instances), `pattern_linear` (rows and grids) or
 (it carries them). Labels: `emboss_text` raises or engraves text in one
 call; `add_sketch_text` writes it into a sketch of its own.
 
+Springs and coils: `create_spring` models a compression spring in one call
+(wire, outer or mean diameter, pitch, active coils; closed ends by default,
+or closed and ground flat) and reports its free length and the hand
+built; size it first with `calculate_spring` (no SolidWorks). For another
+coil, draw the path with `create_helix` and sweep a round wire along it
+with `create_sweep` and `circular_profile_diameter_mm`.
+
+Variants in one file (a part or assembly at rest and pressed):
+`manage_configurations` adds, activates, renames or deletes
+configurations. `set_dimension`, `get_dimension` and `suppress_feature`
+take `configurations` ("this", "all" or names) and reply
+`by_configuration`; a distance or angle mate's value is the `dimension`
+`add_mate` returns. With several configurations, always give
+`configurations`.
+
+A supplier's STEP, IGES, Parasolid or STL: `import_model` writes a .SLDPRT
+first, then opens it or adds it to the active part or assembly (`into`).
+STL has no units: give `stl_units` and check `data.stl.mesh.size_mm`.
+Colours for pictures: `set_appearance` on the part, one `body` or one
+assembly `component`, then `export_image`. `replace_component` swaps a
+component's file and names the mates that broke.
+
 To change a model that exists, edit in place (`edit_feature`,
 `edit_sketch`, `set_rollback`) rather than deleting and re-creating, which
 takes dependents with it.
@@ -186,13 +208,26 @@ that the geometry is what you meant. After a feature:
   assembly `component_count`, `mate_count`, `no_interference`. Work out the
   expected values before building. A `fail` verdict still has
   `status: success`; read `verdict`.
-- For one size, `measure_entities` or `get_dimension`.
+- For one size, `measure_entities` or `get_dimension`. A dimension with
+  `kind: number` and `units: null` is a plain number, such as a thread's
+  turns.
+- Cross-sections (bores, seals, flow areas): `cross_section` with a `plane`
+  and an `axis` gives each outline's area, perimeter, radii and holes from
+  SolidWorks' geometry. Don't slice an STL for this.
+- Moving parts: `rotation_clearance` turns a part about a hinge and
+  `linear_travel` slides one along a line; each gives the first contact each
+  way and the free travel. `enclosed_volume` gives the space components
+  close between them (a dose is rest minus pressed); none closed is a leak.
 
 ## When something fails
 
 Every error carries `error_type` and a `hint`; follow the hint. The common
 ones, and `rebuild_model`, `undo` and what to tell the user:
 [references/errors-and-limits.md](references/errors-and-limits.md).
+Old or team files: on `host_unreachable`, call `open_model` again with
+`missing_references: "skip"`; `list_references` lists `unreachable` paths
+without waiting. `server_info` says which version and commit the server
+runs.
 
 ## What doesn't work yet
 

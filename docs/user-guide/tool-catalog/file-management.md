@@ -4,7 +4,7 @@ Open, save, and manage SolidWorks documents. Load parts and assemblies, save-as 
 
 > **Prerequisite:** SolidWorks running. File-write operations need writable output paths.
 
-**Total tools in this category: 25**
+**Total tools in this category: 26**
 
 ---
 
@@ -93,7 +93,7 @@ List the feature tree of the active part or assembly, in tree order (oldest firs
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `include_suppressed` | `bool` | — | `False` | Include suppressed features in the returned list |
-| `max_assembly_depth` | `int` | — | `2` | For Assembly documents, how many levels of sub-assembly to recurse into when flattening component features. Ignored for Part documents. |
+| `max_assembly_depth` | `int` | — | `2` | For an assembly, how many levels of components to list: 0 its own tree only, 1 adds its components' features. Ignored for a part |
 | `include_standard` | `bool` | — | `True` | false drops what every tree has: the Origin, the three default planes, the Mates folder and the system folders (History, Sensors, Annotations, Solid Bodies, Equations, Material, Lights Cameras and Scene, Favorites, Selection Sets and so on). Folders you made stay. |
 | `types` | `List[str]?` | — | `None` | Keep only features of these types (the `type` each entry shows, any case), e.g. ['Extrusion', 'Cut', 'Fillet', 'ProfileFeature']; a sketch is 'ProfileFeature'. An Instant3D extrude whose kind SolidWorks doesn't say ('ICE') matches 'Extrusion' and 'Cut' |
 | `last` | `int?` | — | `None` | Keep only the newest N features: the bottom of the tree (the list stays in tree order, oldest first). In an assembly, the newest N of each document. Applied after include_standard and types |
@@ -165,13 +165,13 @@ List the names of the active model's configurations, and which one is active.
 
 Add, activate, rename or delete a configuration of the active part or assembly.
 
-**Prerequisite:** Active part or assembly
+**Prerequisite:** SolidWorks running
 
 **Parameters:**
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `action` | `str` | ✅ | `` | add (a copy of the active configuration, made active), activate, rename or delete |
+| `action` | `Literal['add', 'activate', 'rename', 'delete']` | ✅ | `` | add (a copy of the active configuration, made active), activate, rename or delete |
 | `name` | `str` | ✅ | `` | The configuration, e.g. "Pressed" |
 | `new_name` | `str?` | — | `None` | Its new name, for rename |
 
@@ -179,8 +179,8 @@ Add, activate, rename or delete a configuration of the active part or assembly.
 
 ```json
 {
-  "action": "add",
-  "name": "Pressed"
+  "action": null,
+  "name": "MCP_Demo_Part"
 }
 ```
 
@@ -587,31 +587,13 @@ Import a STEP, IGES, Parasolid or STL file as a new part, as bodies of the activ
 | `at_mm` | `List[float]?` | — | `None` | Into the active part or assembly: its origin's place [x, y, z] |
 | `stl_units` | `Literal['mm', 'cm', 'm', 'in', 'ft']` | — | `mm` | STL: the unit of its numbers (STL has none) |
 | `stl_kind` | `Literal['solid', 'surface', 'graphics']` | — | `solid` | STL: the body to make; graphics has no volume |
-| `max_triangles` | `int` | — | `200000` | STL: refuse a bigger mesh as a solid or surface |
+| `max_triangles` | `int` | — | `MAX_TRIANGLES` | STL: refuse a bigger mesh as a solid or surface |
 
-The file is converted to a `.SLDPRT` (beside it unless `save_path` names a
-file or folder; one already there is kept unless `overwrite`). 3D Interconnect
-is off for the import, so the part holds the geometry, not a link, and a STEP
-assembly comes in as one multibody part. The user's import options are put
-back after the call. An STL is read in Python first (triangles, closed,
-volume, size, in `stl_units`), and a solid or surface of more than
-`max_triangles` triangles is refused; a graphics body has no volume.
-
-**Sample calls:**
+**Sample call:**
 
 ```json
 {
-  "file_path": "C:\\Temp\\mcp_demo\\supplier_pump.step",
-  "save_path": "C:\\Temp\\mcp_demo\\parts"
-}
-```
-
-```json
-{
-  "file_path": "C:\\Temp\\mcp_demo\\nozzle.stl",
-  "stl_units": "in",
-  "into": "active_assembly",
-  "at_mm": [0, 50, 0]
+  "file_path": "C:\\Temp\\mcp_demo\\part.sldprt"
 }
 ```
 

@@ -96,7 +96,7 @@ Give the full input schema of one or more tools, with each field's whole descrip
 
 ### `server_info`
 
-Say which code this MCP server runs: version, git commit, branch.
+Say which version and git commit this MCP server runs.
 
 **Prerequisite:** SolidWorks running
 

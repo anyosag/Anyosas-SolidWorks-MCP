@@ -267,13 +267,11 @@ async def register_server_admin_tools(
 
     @mcp.tool()
     async def server_info() -> dict[str, Any]:
-        """Say which code this MCP server runs: version, git commit, branch.
+        """Say which version and git commit this MCP server runs.
 
-        Use it when asked which version a session runs, or to check the server
-        picked up a merge. Needs no SolidWorks. Read-only. Returns: `data` with
-        `version`, `commit`, `branch`, `dirty`, `commit_date`, `commits`,
-        `started_at`, `python`, `pid`, `path`; `checkout_head` when the checkout
-        has moved on since the server started.
+        Use it to check that a session took a merge. Needs no SolidWorks.
+        Read-only. Returns: `data` with `version`, `commit`, `branch`, `dirty`,
+        `started_at` and more; `checkout_head` if the checkout moved on since.
         """
         info = build_info()
         data = info.as_dict()
