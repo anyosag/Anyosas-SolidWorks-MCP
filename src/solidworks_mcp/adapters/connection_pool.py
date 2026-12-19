@@ -2276,6 +2276,47 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             lambda adapter: adapter.set_component_visibility(components, visible),
         )
 
+    async def replace_component(
+        self,
+        component: str,
+        file_path: str,
+        configuration: str | None = None,
+        all_instances: bool = False,
+        reattach_mates: bool = True,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Replace a component using pool."""
+        return await self._execute_with_pool(
+            "replace_component",
+            lambda adapter: adapter.replace_component(
+                component, file_path, configuration, all_instances, reattach_mates
+            ),
+        )
+
+    async def get_appearance(
+        self, component: str | None = None, body: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Read an appearance using pool."""
+        return await self._execute_with_pool(
+            "get_appearance",
+            lambda adapter: adapter.get_appearance(component, body),
+        )
+
+    async def set_appearance(
+        self,
+        rgb: list[int] | None = None,
+        transparency: float | None = None,
+        preset: str | None = None,
+        component: str | None = None,
+        body: str | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Set an appearance using pool."""
+        return await self._execute_with_pool(
+            "set_appearance",
+            lambda adapter: adapter.set_appearance(
+                rgb, transparency, preset, component, body
+            ),
+        )
+
     async def add_mate(
         self,
         component_a: str,

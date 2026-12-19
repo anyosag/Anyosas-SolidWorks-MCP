@@ -2000,6 +2000,79 @@ class SolidWorksAdapter(ABC):
             error="set_component_visibility is not implemented by this adapter",
         )
 
+    async def replace_component(
+        self,
+        component: str,
+        file_path: str,
+        configuration: str | None = None,
+        all_instances: bool = False,
+        reattach_mates: bool = True,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Replace a top-level component of the active assembly with another file.
+
+        Args:
+            component (str): Instance name, as ``list_components`` reports it.
+            file_path (str): The ``.sldprt`` or ``.sldasm`` that takes its place.
+            configuration (str | None): The new file's configuration; None
+                matches by name.
+            all_instances (bool): Replace every instance of the old file.
+            reattach_mates (bool): Let SolidWorks reattach its mates.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``replaced``, ``component``,
+            ``new_components``, ``mate_errors``, ``mates_removed`` and
+            ``mates``, or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="replace_component is not implemented by this adapter",
+        )
+
+    async def get_appearance(
+        self, component: str | None = None, body: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Read the colour of the active part, one of its bodies, or a component.
+
+        Args:
+            component (str | None): A component of the active assembly; None
+                there lists every top-level component.
+            body (str | None): A solid body of the active part.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``scope``, ``rgb``, ``hex``,
+            ``transparency``, ``lighting`` and ``source``; or ``components``.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="get_appearance is not implemented by this adapter",
+        )
+
+    async def set_appearance(
+        self,
+        rgb: list[int] | None = None,
+        transparency: float | None = None,
+        preset: str | None = None,
+        component: str | None = None,
+        body: str | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Colour the active part, one of its bodies, or a component, and read it back.
+
+        Args:
+            rgb (list[int] | None): The colour, three whole numbers 0-255.
+            transparency (float | None): 0 solid to 1 clear.
+            preset (str | None): A ready look (``appearance.PRESETS``).
+            component (str | None): A component of the active assembly.
+            body (str | None): A solid body of the active part.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``scope``, the values read back,
+            ``before`` and ``method``, or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="set_appearance is not implemented by this adapter",
+        )
+
     async def set_component_transform(
         self,
         component: str,

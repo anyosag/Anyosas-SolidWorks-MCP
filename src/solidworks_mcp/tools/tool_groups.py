@@ -31,7 +31,7 @@ GROUPS: dict[str, str] = {
     "bodies": "multibody parts: combine, split, move, save bodies as parts",
     "drawings": "drawings: views, dimensions, notes, GD&T, BOM, PDF/DWG",
     "analysis": "mass properties, geometry queries, wall thickness, printability",
-    "engineering": "materials, custom properties, equations, model dimensions",
+    "engineering": "materials, colours, custom properties, equations, model dimensions",
     "export": "IGES, glTF for Blender, flat patterns of assembly parts",
     "files": "loading, references, configurations, file properties, moving files",
     "vba": "VBA generation, macros, API snippets",
@@ -125,6 +125,7 @@ TOOL_GROUPS: dict[str, str] = {
     "set_component_state": "assembly",
     "set_component_transform": "assembly",
     "set_component_visibility": "assembly",
+    "replace_component": "assembly",
     "measure_clearance": "assembly",
     "load_assembly": "assembly",
     "save_assembly": "assembly",
@@ -144,6 +145,8 @@ TOOL_GROUPS: dict[str, str] = {
     # engineering
     "measure_entities": "engineering",
     "export_flat_pattern": "engineering",
+    "get_appearance": "engineering",
+    "set_appearance": "engineering",
     # vba kept in other modules
     "generate_vba_code": "vba",
     "automation_start_macro_recording": "vba",

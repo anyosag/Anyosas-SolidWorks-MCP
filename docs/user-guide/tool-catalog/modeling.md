@@ -4,7 +4,7 @@ Create and manipulate SolidWorks parts, assemblies, and drawings. These are the 
 
 > **Prerequisite:** An active SolidWorks session. Most feature tools require an open Part document.
 
-**Total tools in this category: 44**
+**Total tools in this category: 47**
 
 ---
 
@@ -547,6 +547,81 @@ Hide or show components of the active assembly, as the tree's Hide and Show do.
 {
   "components": [],
   "visible": false
+}
+```
+
+---
+
+### `replace_component`
+
+Replace a component of the active assembly with another part or assembly file, keeping its place and the mates that still find their faces.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `component` | `str` | ✅ | `` | The top-level component to replace, as list_components names it, e.g. 'Part1-1' |
+| `file_path` | `str` | ✅ | `` | Absolute path to the .sldprt or .sldasm that takes its place |
+| `configuration` | `str?` | — | `None` | The new file's configuration to use. Leave it out to match by name, SolidWorks' default |
+| `all_instances` | `bool` | — | `False` | Replace every instance of the old file, not only this one |
+| `reattach_mates` | `bool` | — | `True` | Let SolidWorks reattach the component's mates to the new file's faces; those that can't are listed in mate_errors |
+
+**Sample call:**
+
+```json
+{
+  "component": "Part1-1",
+  "file_path": "C:\\Temp\\mcp_demo\\pump.sldasm"
+}
+```
+
+---
+
+### `get_appearance`
+
+Read the colour and transparency of the active part, one of its bodies, or one component of the active assembly.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `component` | `str?` | — | `None` | In an assembly: the component as list_components names it, e.g. 'valve-1'. One inside a sub-assembly is 'pump-1/spring-1' |
+| `body` | `str?` | — | `None` | In a part: one solid body, as list_bodies names it; leave it out for the whole part |
+
+**Sample call:**
+
+```json
+{}
+```
+
+---
+
+### `set_appearance`
+
+Colour the active part, one of its bodies, or one component of the active assembly, and set its transparency, for pictures and renders.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `component` | `str?` | — | `None` | In an assembly: the component as list_components names it, e.g. 'valve-1'. One inside a sub-assembly is 'pump-1/spring-1' |
+| `body` | `str?` | — | `None` | In a part: one solid body, as list_bodies names it; leave it out for the whole part |
+| `color` | `str or List[int]?` | — | `None` | The colour, as hex '#1E6FD9' or [r, g, b] whole numbers 0-255. Leave it out to keep the colour (or the preset's) |
+| `transparency` | `float?` | — | `None` | 0 solid to 1 fully clear; e.g. 0.75 for a clear housing |
+| `preset` | `str?` | — | `None` | A ready look (colour, transparency, shine): clear, steel, aluminum, brass, black, white, red, orange, yellow, green or blue. color and transparency override it |
+
+**Sample call:**
+
+```json
+{
+  "component": "valve-1",
+  "color": "#1E5AC8"
 }
 ```
 

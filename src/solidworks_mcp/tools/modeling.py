@@ -19,6 +19,10 @@ from ..adapters.base import (
     SolidWorksAdapter,
     SweepParameters,
 )
+from ..adapters.solidworks.appearance import PresetName, parse_color
+from ..adapters.solidworks.component_replace import (
+    request_problem as replace_request_problem,
+)
 from ..adapters.solidworks.cut_check import shortfall_warning
 from ..adapters.solidworks.edge_feature_check import warnings as edge_feature_warnings
 from ..adapters.solidworks.plane_frame import add, scale, two_points, unit, vector
@@ -2183,6 +2187,134 @@ class SetComponentVisibilityInput(CompatInput):
         self.components = list(dict.fromkeys(names))
 
 
+class ReplaceComponentInput(CompatInput):
+    """Input schema for putting another file in a component's place.
+
+    Attributes:
+        component (str): Top-level component instance name.
+        file_path (str): The .sldprt or .sldasm that takes its place.
+        configuration (str | None): The new file's configuration.
+        all_instances (bool): Replace every instance of the old file.
+        reattach_mates (bool): Let SolidWorks reattach the mates.
+    """
+
+    component: str = Field(
+        description=(
+            "The top-level component to replace, as list_components names it, "
+            "e.g. 'Part1-1'"
+        )
+    )
+    file_path: str = Field(
+        description="Absolute path to the .sldprt or .sldasm that takes its place"
+    )
+    configuration: str | None = Field(
+        default=None,
+        description=(
+            "The new file's configuration to use. Leave it out to match by "
+            "name, SolidWorks' default"
+        ),
+    )
+    all_instances: bool = Field(
+        default=False,
+        description="Replace every instance of the old file, not only this one",
+    )
+    reattach_mates: bool = Field(
+        default=True,
+        description=(
+            "Let SolidWorks reattach the component's mates to the new file's "
+            "faces; those that can't are listed in mate_errors"
+        ),
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        problem = replace_request_problem(self.component, self.file_path)
+        if problem:
+            raise ValueError(problem.removeprefix("Invalid request: "))
+        self.component = self.component.strip()
+        self.file_path = self.file_path.strip()
+        if self.configuration is not None and not self.configuration.strip():
+            self.configuration = None
+
+
+class AppearanceScopeInput(CompatInput):
+    """Where a colour lives: the active part, one of its bodies, or a component.
+
+    Attributes:
+        component (str | None): A component of the active assembly.
+        body (str | None): A solid body of the active part.
+    """
+
+    component: str | None = Field(
+        default=None,
+        description=(
+            "In an assembly: the component as list_components names it, e.g. "
+            "'valve-1'. One inside a sub-assembly is 'pump-1/spring-1'"
+        ),
+    )
+    body: str | None = Field(
+        default=None,
+        description=(
+            "In a part: one solid body, as list_bodies names it; leave it out "
+            "for the whole part"
+        ),
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        self.component = (self.component or "").strip() or None
+        self.body = (self.body or "").strip() or None
+        if self.component and self.body:
+            raise ValueError("give component or body, not both")
+
+
+class GetAppearanceInput(AppearanceScopeInput):
+    """Input schema for reading a colour; see :class:`AppearanceScopeInput`."""
+
+
+class SetAppearanceInput(AppearanceScopeInput):
+    """Input schema for colouring a part, a body or a component.
+
+    Attributes:
+        color (str | list[int] | None): Hex or [r, g, b] 0-255.
+        transparency (float | None): 0 solid to 1 clear.
+        preset (str | None): A ready look.
+    """
+
+    color: str | list[int] | None = Field(
+        default=None,
+        description=(
+            "The colour, as hex '#1E6FD9' or [r, g, b] whole numbers 0-255. Leave "
+            "it out to keep the colour (or the preset's)"
+        ),
+    )
+    transparency: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="0 solid to 1 fully clear; e.g. 0.75 for a clear housing",
+    )
+    preset: PresetName | None = Field(
+        default=None,
+        description=(
+            "A ready look (colour, transparency, shine); color and transparency "
+            "override it"
+        ),
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        super().model_post_init(__context)
+        if self.color is None and self.transparency is None and self.preset is None:
+            raise ValueError("give color, transparency or preset")
+        self.rgb()
+
+    def rgb(self) -> list[int] | None:
+        """``color`` as three whole numbers 0-255, or None.
+
+        Raises:
+            ValueError: ``color`` is neither hex nor [r, g, b] 0-255.
+        """
+        return None if self.color is None else parse_color(self.color)
+
+
 class SetComponentTransformInput(CompatInput):
     """Input schema for placing a component: origin, rotation and fixed state.
 
@@ -4115,6 +4247,149 @@ async def register_modeling_tools(
         return {
             "status": "success",
             "message": message,
+            "data": data,
+            "execution_time": result.execution_time,
+        }
+
+    @mcp.tool()
+    async def replace_component(input_data: ReplaceComponentInput) -> dict[str, Any]:
+        """Replace a component of the active assembly with another part or assembly file, keeping its place and the mates that still find their faces.
+
+        Use it to swap a placeholder for the real file (Part1-1 for a pump
+        sub-assembly) instead of deleting it and mating again. Top-level components
+        only; the new file's origin goes where the old one's was. Mates that no
+        longer solve are reported, not repaired (add_mate, delete_feature). Nothing
+        is saved. Needs: an open assembly and the file on disk. Changes: the
+        component and its mates. Returns: `data` with `replaced`, `component`
+        (`name`, `file_path`, `placement`, `bounding_box_mm`), `new_components`,
+        `mate_errors` (`mate`, `error`, `new`) and `mates_removed`; a `warning`
+        names failed mates.
+
+        Args:
+            input_data: `component` (as list_components names it) and
+                `file_path` are required; `configuration`, `all_instances`
+                (false) and `reattach_mates` (true) are optional.
+
+        Returns:
+            dict[str, Any]: The new component and the mates in error.
+        """
+        input_data = normalize_input(input_data, ReplaceComponentInput)
+        result = await adapter.replace_component(
+            input_data.component,
+            input_data.file_path,
+            input_data.configuration,
+            input_data.all_instances,
+            input_data.reattach_mates,
+        )
+        require_success(result, context="Failed to replace the component")
+        data = result.data if isinstance(result.data, dict) else {}
+        new = (data.get("component") or {}).get("name") or "the new component"
+        gone = ", ".join(data.get("replaced") or [input_data.component])
+        reply: dict[str, Any] = {
+            "status": "success",
+            "message": f"Replaced {gone} with {new}",
+            "data": data,
+            "execution_time": result.execution_time,
+        }
+        warnings = _replace_warnings(data)
+        if warnings:
+            reply["warning"] = " ".join(warnings)
+        return reply
+
+    def _replace_warnings(data: dict[str, Any]) -> list[str]:
+        """What a replace left for the agent to repair: failed and removed mates."""
+        errors = [e for e in data.get("mate_errors") or [] if isinstance(e, dict)]
+        failed = [e for e in errors if e.get("new")]
+        old = [str(e.get("mate")) for e in errors if not e.get("new")]
+        said = []
+        if failed:
+            named = "; ".join(f"{e.get('mate')} ({e.get('error')})" for e in failed)
+            said.append(
+                f"{len(failed)} mate(s) failed after the replace: {named}. Repair "
+                "them with add_mate (delete the broken ones with delete_feature), "
+                "or undo."
+            )
+        removed = [str(m) for m in data.get("mates_removed") or []]
+        if removed:
+            said.append(f"SolidWorks removed mate(s): {', '.join(removed)}.")
+        if old:
+            said.append(f"Already in error before: {', '.join(old)}.")
+        return said
+
+    @mcp.tool()
+    async def get_appearance(
+        input_data: GetAppearanceInput | None = None,
+    ) -> dict[str, Any]:
+        """Read the colour and transparency of the active part, one of its bodies, or one component of the active assembly.
+
+        Use it before a render or `set_appearance`. In an assembly without
+        `component`, every top-level component is listed. `source` is `own`, `part`
+        (the part file's) or `default`. Needs: an open part or assembly. Read-only.
+        Returns: `data` with `scope`, `rgb`, `hex`, `transparency`, `lighting` and
+        `source`, or `components`.
+
+        Args:
+            input_data: Nothing is required: `component` (in an assembly) or
+                `body` (in a part) narrows it.
+
+        Returns:
+            dict[str, Any]: The colour.
+        """
+        input_data = normalize_input(input_data, GetAppearanceInput)
+        result = await adapter.get_appearance(input_data.component, input_data.body)
+        require_success(result, context="Failed to read the appearance")
+        data = result.data if isinstance(result.data, dict) else {}
+        if data.get("scope") == "components":
+            message = f"Read {len(data.get('components') or [])} component colour(s)"
+        else:
+            where = data.get(str(data.get("scope"))) or f"the {data.get('scope')}"
+            message = (
+                f"{where}: {data.get('hex')}, transparency {data.get('transparency')}"
+            )
+        return {
+            "status": "success",
+            "message": message,
+            "data": data,
+            "execution_time": result.execution_time,
+        }
+
+    @mcp.tool()
+    async def set_appearance(input_data: SetAppearanceInput) -> dict[str, Any]:
+        """Colour the active part, one of its bodies, or one component of the active assembly, and set its transparency, for pictures and renders.
+
+        Use it for a clear housing, a blue valve, a steel spring (`set_material`
+        changes mass, not colour). Give `color`, `transparency`, a `preset` or
+        several: a preset sets colour, transparency and shine, and the other two
+        override it; what you leave out stays. In an assembly give `component`: the
+        part file keeps its own colour. A value SolidWorks didn't take is an error.
+        Needs: an open part or assembly. Changes: the appearance. Returns: `data`
+        with `scope`, `rgb`, `hex`, `transparency`, `lighting`, `before` and
+        `method`.
+
+        Args:
+            input_data: One of `color`, `transparency` and `preset` is required;
+                `component` (in an assembly) or `body` (in a part) picks the scope.
+
+        Returns:
+            dict[str, Any]: The colour read back.
+        """
+        input_data = normalize_input(input_data, SetAppearanceInput)
+        result = await adapter.set_appearance(
+            input_data.rgb(),
+            input_data.transparency,
+            input_data.preset,
+            input_data.component,
+            input_data.body,
+        )
+        require_success(result, context="Failed to set the appearance")
+        data = result.data if isinstance(result.data, dict) else {}
+        where = data.get(str(data.get("scope"))) or f"the {data.get('scope')}"
+        return {
+            "status": "success",
+            "message": (
+                f"{where} is now {data.get('hex')}, transparency "
+                f"{data.get('transparency')}"
+            ),
             "data": data,
             "execution_time": result.execution_time,
         }

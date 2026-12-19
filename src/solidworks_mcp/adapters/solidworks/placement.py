@@ -236,6 +236,19 @@ def _is_fixed(adapter: Any, component: Any) -> bool:
     return bool(_attempt(adapter, lambda: component.IsFixed(), False))
 
 
+def read(adapter: Any, component: Any) -> dict[str, Any] | None:
+    """A component's placement as SolidWorks reads it, without changing it.
+
+    Returns:
+        dict[str, Any] | None: ``origin_mm``, ``rotation`` rows and ``fixed``;
+        None when its transform can't be read.
+    """
+    data = _transform_data(adapter, component)
+    if data is None:
+        return None
+    return {**describe(data), "fixed": _is_fixed(adapter, component)}
+
+
 def _set_fixed(
     adapter: Any, model: Any, assembly: Any, component: Any, fix: bool
 ) -> None:

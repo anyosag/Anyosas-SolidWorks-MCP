@@ -494,6 +494,12 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         # Each component's origin (mm) and rotation rows, as
         # set_component_transform reads them back.
         self._component_transforms: dict[str, dict[str, Any]] = {}
+        # Colours set by set_appearance: (document, scope, name) -> the nine
+        # material values; a part's own under scope "part" and name "".
+        self._appearances: dict[tuple[str, str, str], list[float]] = {}
+        # Test hook: mates replace_component reports in error afterwards,
+        # each {"mate", "type", "code"} and "before": True when it already was.
+        self.injected_mate_errors: list[dict[str, Any]] = []
         # Drawing views placed via create_drawing_view / add_drawing_view /
         # create_technical_drawing, in sheet order. See list_drawing_views.
         self._drawing_views: list[str] = []
@@ -6792,6 +6798,308 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         return AdapterResult(
             status=AdapterResultStatus.SUCCESS,
             data={"visible": bool(visible), "components": done},
+        )
+
+    # ---- appearance and replacing components -------------------------------------
+
+    def _mock_doc_type(self) -> int | None:
+        """``swDocumentTypes_e`` of the active mock document; None without one."""
+        kind = getattr(self._current_model, "type", None)
+        return {"Part": 1, "Assembly": 2, "Drawing": 3}.get(str(kind)) if kind else 0
+
+    def _mock_appearance_target(
+        self, component: str | None, body: str | None
+    ) -> tuple[tuple[str, str, str], tuple[str, str, str] | None] | str:
+        """The appearance key the scope names and the one it falls back to, or an error."""
+        doc = self._mock_doc_key()
+        if component:
+            if component not in self._components:
+                return (
+                    f"Component(s) not found: {component}. The assembly holds: "
+                    f"{', '.join(self._components) or 'nothing'} (list_components "
+                    "names them)."
+                )
+            part = self._component_files.get(component, "")
+            return (doc, "component", component), (part, "part", "")
+        if body:
+            missing = self._mock_missing([body])
+            if missing is not None:
+                return str(missing.error)
+            return (doc, "body", body), (doc, "part", "")
+        return (doc, "part", ""), None
+
+    def _mock_shown(
+        self, key: tuple[str, str, str], fallback: tuple[str, str, str] | None
+    ) -> tuple[list[float], str]:
+        """What a mock part, body or component shows, and its ``source``."""
+        from .solidworks import appearance
+
+        if key in self._appearances:
+            return list(self._appearances[key]), "own"
+        if key[1] == "part":
+            return list(appearance.DEFAULT_VALUES), "own"
+        if fallback is not None and fallback in self._appearances:
+            return list(self._appearances[fallback]), "part"
+        if key[1] == "body":
+            # The active part always has a colour of its own, grey to start.
+            return list(appearance.DEFAULT_VALUES), "part"
+        return list(appearance.DEFAULT_VALUES), "default"
+
+    async def get_appearance(
+        self, component: str | None = None, body: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock reading a colour from the table ``set_appearance`` keeps.
+
+        Args:
+            component (str | None): A component of the active assembly.
+            body (str | None): A body of the active part.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks import appearance
+
+        if self._current_model is None:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="No active model"
+            )
+        problem = appearance.scope_problem(
+            "get_appearance",
+            self._mock_doc_type(),
+            component,
+            body,
+            needs_component=False,
+        )
+        if problem:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=problem)
+        if self._mock_doc_type() == 2 and not component:
+            rows = []
+            for name in self._components:
+                values, source = self._mock_shown(
+                    (self._mock_doc_key(), "component", name),
+                    (self._component_files.get(name, ""), "part", ""),
+                )
+                rows.append(
+                    {"name": name, **appearance.brief(values), "source": source}
+                )
+            return AdapterResult(
+                status=AdapterResultStatus.SUCCESS,
+                data={"scope": "components", "components": rows},
+            )
+        target = self._mock_appearance_target(component, body)
+        if isinstance(target, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=target)
+        key, fallback = target
+        values, source = self._mock_shown(key, fallback)
+        data: dict[str, Any] = {"scope": key[1]}
+        if key[2]:
+            data[key[1]] = key[2]
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={**data, **appearance.describe(values), "source": source},
+        )
+
+    async def set_appearance(
+        self,
+        rgb: list[int] | None = None,
+        transparency: float | None = None,
+        preset: str | None = None,
+        component: str | None = None,
+        body: str | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock colouring a part, body or component: the same merge, kept at 1/255 steps.
+
+        Args:
+            rgb (list[int] | None): The colour, 0-255.
+            transparency (float | None): 0 solid to 1 clear.
+            preset (str | None): A ready look.
+            component (str | None): A component of the active assembly.
+            body (str | None): A body of the active part.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks import appearance
+
+        problem = appearance.request_problem(rgb, transparency, preset)
+        if problem is None and self._current_model is None:
+            problem = "No active model"
+        if problem is None:
+            problem = appearance.scope_problem(
+                "set_appearance",
+                self._mock_doc_type(),
+                component,
+                body,
+                needs_component=True,
+            )
+        if problem:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=problem)
+        target = self._mock_appearance_target(component, body)
+        if isinstance(target, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=target)
+        key, fallback = target
+        current, source = self._mock_shown(key, fallback)
+        wanted = appearance.merged(current, preset, rgb, transparency)
+        wanted[0:3] = [round(v * 255) / 255.0 for v in wanted[0:3]]
+        self._appearances[key] = wanted
+        data: dict[str, Any] = {"scope": key[1]}
+        if key[2]:
+            data[key[1]] = key[2]
+        method = {
+            "part": "IModelDoc2.MaterialPropertyValues",
+            "body": "IBody2.MaterialPropertyValues2",
+            "component": "IComponent2.SetMaterialPropertyValues2",
+        }[key[1]]
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={
+                **data,
+                **appearance.describe(wanted),
+                "source": "own",
+                "before": {**appearance.brief(current), "source": source},
+                "method": method,
+            },
+        )
+
+    def _mock_mate_states(self) -> tuple[list[Any], list[Any]]:
+        """The injected mate errors, as the mate states before and after a replace."""
+        from .solidworks.component_replace import MateState
+
+        before, after = [], []
+        for entry in self.injected_mate_errors:
+            state = MateState(
+                name=str(entry.get("mate", "")),
+                type=str(entry.get("type", "MateCoincident")),
+                code=int(entry.get("code", 43)),
+            )
+            after.append(state)
+            before.append(
+                state if entry.get("before") else MateState(state.name, state.type)
+            )
+        return before, after
+
+    async def replace_component(
+        self,
+        component: str,
+        file_path: str,
+        configuration: str | None = None,
+        all_instances: bool = False,
+        reattach_mates: bool = True,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock replacing a component: its file and name change, its place and state stay.
+
+        The new name is ``<file stem>-<n>``; ``all_instances`` swaps every
+        component of the old file. A path holding ``__refuse__`` is refused
+        as SolidWorks refusing; ``injected_mate_errors`` are the mates in
+        error afterwards.
+
+        Args:
+            component (str): Instance name.
+            file_path (str): The file that takes its place; it must exist.
+            configuration (str | None): The new file's configuration.
+            all_instances (bool): Replace every instance of the old file.
+            reattach_mates (bool): Reattach its mates (the mock keeps them).
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from pathlib import Path
+
+        from .solidworks import component_replace as cr
+
+        def refused(error: str) -> AdapterResult[dict[str, Any]]:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=error)
+
+        problem = cr.request_problem(component, file_path)
+        if problem:
+            return refused(problem)
+        if getattr(self._current_model, "type", None) != "Assembly":
+            return refused("replace_component requires an assembly document")
+        path = os.path.abspath(file_path.strip())
+        if not os.path.isfile(path):
+            return refused(f"Component file not found: {file_path}")
+        name = component.strip()
+        if name not in self._components:
+            return refused(
+                f"Component(s) not found: {name}. The assembly holds: "
+                f"{', '.join(self._components) or 'nothing'} (list_components "
+                "names them)."
+            )
+        old_path = self._component_files.get(name, "")
+        if cr.same_path(old_path, path):
+            return refused(
+                f"Invalid request: {name} already uses {os.path.basename(path)}; "
+                "give another file."
+            )
+        if "__refuse__" in path:
+            return refused(
+                f"SolidWorks did not replace {name} with {os.path.basename(path)} "
+                f"(ReplaceComponents2 returned False); the assembly holds: "
+                f"{', '.join(self._components)}."
+            )
+        targets = (
+            [
+                n
+                for n in self._components
+                if cr.same_path(self._component_files.get(n, ""), old_path)
+            ]
+            if all_instances and old_path
+            else [name]
+        )
+        stem = Path(path).stem
+        renamed: dict[str, str] = {}
+        for old in targets:
+            number = 1
+            while (
+                f"{stem}-{number}" in self._components
+                or f"{stem}-{number}" in renamed.values()
+            ):
+                number += 1
+            renamed[old] = f"{stem}-{number}"
+        self._components = [renamed.get(n, n) for n in self._components]
+        for old, new in renamed.items():
+            self._component_files.pop(old, None)
+            self._component_files[new] = path
+            for table in (
+                self._component_states,
+                self._component_transforms,
+                self._component_visibility,
+            ):
+                if old in table:
+                    table[new] = table.pop(old)  # type: ignore[index]
+            self._appearances.pop((self._mock_doc_key(), "component", old), None)
+        for mate in self._mates:
+            mate["components"] = [renamed.get(n, n) for n in mate.get("components", [])]
+        before, after = self._mock_mate_states()
+        described = []
+        for new in renamed.values():
+            held = self._component_transforms.get(new)
+            state = self._component_states.get(new, {})
+            described.append(
+                {
+                    "name": new,
+                    "file_path": path,
+                    "configuration": configuration or "Default",
+                    "placement": (
+                        {**held, "fixed": bool(state.get("fixed"))} if held else None
+                    ),
+                    "bounding_box_mm": None,
+                }
+            )
+        mates = len(self._mates)
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={
+                "replaced": list(renamed),
+                "component": described[0],
+                "new_components": list(renamed.values()),
+                "bounding_box_before_mm": None,
+                "mate_errors": cr.mate_errors(before, after),
+                "mates_removed": [],
+                "mates": {"before": mates, "after": mates},
+                "saved": False,
+                "note": cr.NOT_SAVED_NOTE,
+            },
         )
 
     async def add_mate(

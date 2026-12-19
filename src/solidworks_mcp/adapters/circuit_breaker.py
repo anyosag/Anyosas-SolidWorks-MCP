@@ -2615,6 +2615,62 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             input_dict={"components": components, "visible": visible},
         )
 
+    async def replace_component(
+        self,
+        component: str,
+        file_path: str,
+        configuration: str | None = None,
+        all_instances: bool = False,
+        reattach_mates: bool = True,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Replace a component through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "replace_component",
+            lambda: self.adapter.replace_component(
+                component, file_path, configuration, all_instances, reattach_mates
+            ),
+            input_dict={
+                "component": component,
+                "file_path": file_path,
+                "configuration": configuration,
+                "all_instances": all_instances,
+                "reattach_mates": reattach_mates,
+            },
+        )
+
+    async def get_appearance(
+        self, component: str | None = None, body: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Read an appearance through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "get_appearance",
+            lambda: self.adapter.get_appearance(component, body),
+            input_dict={"component": component, "body": body},
+        )
+
+    async def set_appearance(
+        self,
+        rgb: list[int] | None = None,
+        transparency: float | None = None,
+        preset: str | None = None,
+        component: str | None = None,
+        body: str | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Set an appearance through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "set_appearance",
+            lambda: self.adapter.set_appearance(
+                rgb, transparency, preset, component, body
+            ),
+            input_dict={
+                "rgb": rgb,
+                "transparency": transparency,
+                "preset": preset,
+                "component": component,
+                "body": body,
+            },
+        )
+
     async def add_mate(
         self,
         component_a: str,

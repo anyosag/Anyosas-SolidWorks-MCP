@@ -47,8 +47,10 @@ from .solidworks import (
     visibility,
     zoom_box,
 )
+from .solidworks.appearance import SolidWorksAppearanceMixin
 from .solidworks.automation_signal import AutomationSignal
 from .solidworks.com_utils import clear_selection
+from .solidworks.component_replace import SolidWorksComponentReplaceMixin
 from .solidworks.dialogs import DialogInfo, DialogWatchdog
 from .solidworks.equations import SolidWorksEquationsMixin
 from .solidworks.features import _null_callout, _select_feature_by_name
@@ -201,6 +203,8 @@ _DOCUMENT_OPERATIONS = frozenset(
         "insert_part",
         "open_model",
         "pack_and_go_assembly",
+        # Loads the new file and makes the assembly active again.
+        "replace_component",
         "resplit_bodies",
         "save_body_as_part",
         "standard_drawing_views",
@@ -227,6 +231,7 @@ _READ_ONLY_OPERATIONS = frozenset(
     {
         "body_clearance",
         "get_application_info",
+        "get_appearance",
         "get_custom_properties",
         "get_dimension",
         "get_feature_definition",
@@ -390,6 +395,7 @@ _SELECTION_CLEARING_OPERATIONS = frozenset(
         "move_copy_body",
         "pattern_circular",
         "pattern_linear",
+        "replace_component",
         "resplit_bodies",
         "save_body_as_part",
         "split_body",
@@ -2531,6 +2537,8 @@ class PyWin32Adapter(
     SolidWorksImportMixin,
     SolidWorksLoadedDocumentsMixin,
     SolidWorksReferenceGeometryMixin,
+    SolidWorksAppearanceMixin,
+    SolidWorksComponentReplaceMixin,
     SolidWorksIOMixin,
     SolidWorksSelectionMixin,
     SolidWorksAdapter,
