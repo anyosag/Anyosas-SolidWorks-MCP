@@ -2485,6 +2485,50 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             },
         )
 
+    async def linear_travel(
+        self,
+        moving: str,
+        direction: list[float],
+        others: list[str] | None = None,
+        axis_frame: str = "assembly",
+        range_mm: list[float] | None = None,
+        step_mm: float = 1.0,
+        tolerance_mm: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Slide a part along a line for its contacts through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "linear_travel",
+            lambda: self.adapter.linear_travel(
+                moving, direction, others, axis_frame, range_mm, step_mm, tolerance_mm
+            ),
+            input_dict={
+                "moving": moving,
+                "direction": direction,
+                "others": others,
+                "axis_frame": axis_frame,
+                "range_mm": range_mm,
+                "step_mm": step_mm,
+                "tolerance_mm": tolerance_mm,
+            },
+        )
+
+    async def enclosed_volume(
+        self,
+        components: list[str] | None = None,
+        box_mm: list[float] | None = None,
+        min_volume_mm3: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Measure the cavities components close through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "enclosed_volume",
+            lambda: self.adapter.enclosed_volume(components, box_mm, min_volume_mm3),
+            input_dict={
+                "components": components,
+                "box_mm": box_mm,
+                "min_volume_mm3": min_volume_mm3,
+            },
+        )
+
     async def volume_by_plane(
         self,
         plane: str | None = None,

@@ -290,6 +290,135 @@ class RotationClearanceInput(CompatInput):
         return axis_vector(self.axis)
 
 
+def _names(values: list[str] | None, field: str) -> list[str] | None:
+    """Names stripped; a blank or repeated one is refused."""
+    if values is None:
+        return None
+    names = [v.strip() for v in values]
+    if any(not n for n in names) or len(set(names)) != len(names):
+        raise ValueError(f"{field} holds a blank or repeated name")
+    return names
+
+
+class LinearTravelInput(CompatInput):
+    """Input schema for sliding a part along a line until it hits something.
+
+    Attributes:
+        moving (str): The body or component that slides.
+        axis (str | list[float]): The direction it slides.
+        axis_frame (str): Whose axes ``axis`` is in.
+        others (list[str] | None): What it must not hit.
+        range_mm (list[float]): ``[from, to]``, 0 inside it.
+        step_mm (float): The coarse step.
+        tolerance_mm (float): How finely contacts are found.
+    """
+
+    moving: str = Field(
+        description=(
+            "What slides: a body (`list_bodies`) in a part, a component "
+            "(`list_components`) in an assembly, e.g. 'Plunger-1'"
+        )
+    )
+    axis: str | list[float] = Field(
+        description=(
+            "The direction it slides: 'x', 'y', 'z', '-x', '-y', '-z' or [x, y, z]; "
+            "positive distances go along it"
+        )
+    )
+    axis_frame: Literal["assembly", "moving"] = Field(
+        default="assembly",
+        description=(
+            "'moving': `axis` is in the moving component's own axes ('z' for a "
+            "plunger modelled along its part's Z)"
+        ),
+    )
+    others: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        description="What it must not hit; every other body or shown component by default",
+    )
+    range_mm: list[float] = Field(
+        default_factory=lambda: [-50.0, 50.0],
+        min_length=2,
+        max_length=2,
+        description=(
+            "[from, to] mm, from at most 0 to at least 0 (0 is where it is now); "
+            "one way only: [0, 30]. Default [-50, 50]"
+        ),
+    )
+    step_mm: float = Field(
+        default=1.0,
+        gt=0,
+        le=50,
+        description="The coarse step, mm; a wall thinner than a step can be missed",
+    )
+    tolerance_mm: float = Field(
+        default=0.01, ge=0.0001, le=5, description="How finely contacts are found, mm"
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        from ..adapters.solidworks.linear_travel import range_problem
+        from ..adapters.solidworks.placement import axis_vector
+
+        self.moving = self.moving.strip()
+        if not self.moving:
+            raise ValueError("moving is required")
+        self.others = _names(self.others, "others")
+        if self.others and self.moving in self.others:
+            raise ValueError("others must not hold moving")
+        axis_vector(self.axis)
+        problem = range_problem(self.range_mm, self.step_mm, self.tolerance_mm)
+        if problem:
+            raise ValueError(problem)
+
+    def axis_vector(self) -> list[float]:
+        """The axis as a unit vector."""
+        from ..adapters.solidworks.placement import axis_vector
+
+        return axis_vector(self.axis)
+
+
+class EnclosedVolumeInput(CompatInput):
+    """Input schema for the cavities components close between them.
+
+    Attributes:
+        components (list[str] | None): What closes the space.
+        box_mm (list[float] | None): Where to look.
+        min_volume_mm3 (float): Smaller cavities are ignored.
+    """
+
+    components: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "What closes the space: components (`list_components`) in an "
+            "assembly, bodies (`list_bodies`) in a part; every shown one by default"
+        ),
+    )
+    box_mm: list[float] | None = Field(
+        default=None,
+        min_length=6,
+        max_length=6,
+        description=(
+            "Look only inside this box, [x1, y1, z1, x2, y2, z2] mm (two opposite "
+            "corners); space it cuts through counts as open. Around them by default"
+        ),
+    )
+    min_volume_mm3: float = Field(
+        default=0.01,
+        ge=0,
+        description="Ignore cavities smaller than this, mm³ (slivers where faces touch)",
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        from ..adapters.solidworks.enclosed_volume import box_problem
+
+        self.components = _names(self.components, "components")
+        problem = box_problem(self.box_mm)
+        if problem:
+            raise ValueError(problem)
+
+
 class VolumeByPlaneInput(CompatInput):
     """Input schema for the volume on each side of a plane.
 
@@ -1100,6 +1229,153 @@ def _section_reply(data: dict[str, Any], execution_time: float) -> dict[str, Any
     return reply
 
 
+def _listed(names: list[str], limit: int = 4) -> str:
+    """Names joined, the first ``limit`` of them and how many more."""
+    shown = ", ".join(names[:limit])
+    return shown + (f" and {len(names) - limit} more" if len(names) > limit else "")
+
+
+def _slide_way(direction: dict[str, Any] | None, sign: str) -> str:
+    """One way of a slide, in words."""
+    if not direction or not direction.get("to_mm"):
+        return ""
+    at = direction.get("first_contact_mm")
+    if at is None:
+        return f"{sign} way free to {direction['to_mm']:g} mm"
+    other = (direction.get("hit") or {}).get("other")
+    return f"{sign} way hits {other} at {at:g} mm"
+
+
+def _skipped(data: dict[str, Any], what: str) -> list[str]:
+    """The warning for the components passed over, if any."""
+    skipped = data.get("skipped") or []
+    if not skipped:
+        return []
+    named = [f"{s.get('name')} ({s.get('why')})" for s in skipped]
+    return [f"{what}: {_listed(named)}."]
+
+
+def _travel_reply(
+    input_data: LinearTravelInput, data: dict[str, Any], execution_time: float
+) -> dict[str, Any]:
+    """The linear_travel reply: the findings in words, and warnings."""
+    who = input_data.moving
+    warnings = []
+    overlapping = [
+        f"{e.get('other')} ({e.get('overlap_mm3')} mm³)"
+        for e in data.get("left_out") or []
+    ]
+    if data.get("interfering_at_start"):
+        message = (
+            f"{who} already overlaps {', '.join(overlapping) or 'everything named'} "
+            "where it is, so nothing was slid"
+        )
+        warnings.append(
+            "Clear the overlap first (check_interference shows it), or name in "
+            "others only what it doesn't overlap."
+        )
+    else:
+        ways = [
+            w
+            for w in (
+                _slide_way(data.get("positive"), "+"),
+                _slide_way(data.get("negative"), "-"),
+            )
+            if w
+        ]
+        message = f"Sliding {who} along {data.get('direction')}: " + ", ".join(ways)
+        if data.get("free_travel_mm") is not None:
+            message += f"; free travel {data['free_travel_mm']:g} mm"
+        if data.get("start_clearance_mm") is not None:
+            message += (
+                f"; at the start {data['start_clearance_mm']:g} mm from "
+                f"{data.get('start_nearest')}"
+            )
+        if overlapping:
+            warnings.append(
+                f"Left out, as {who} already overlaps them where it is: "
+                f"{', '.join(overlapping)} (a press fit, or a seal modelled "
+                "compressed?); contacts with them weren't checked."
+            )
+        if not data.get("clearance_measured"):
+            warnings.append(
+                "SolidWorks gave no distance to the others at any position, so it "
+                "moved step_mm at a time and found only contacts (overlaps)."
+            )
+    warnings += _skipped(data, "Not checked")
+    if data.get("restored") is False:
+        warnings.append(
+            f"{who} could not be put back where it was: check its placement "
+            "before saving."
+        )
+    if data.get("mates"):
+        warnings.append(
+            f"{who} has {data['mates']} mate(s), and it was slid regardless of "
+            "them (SolidWorks doesn't solve mates between steps)."
+        )
+    if input_data.step_mm > _TRAVEL_WARN_MM:
+        warnings.append(
+            f"A wall thinner than step_mm ({input_data.step_mm:g} mm) can be passed "
+            "between two steps: lower step_mm to check thin parts."
+        )
+    reply: dict[str, Any] = {
+        "status": "success",
+        "message": message,
+        "data": data,
+        "execution_time": execution_time,
+    }
+    if warnings:
+        reply["warning"] = " ".join(warnings)
+    return reply
+
+
+def _cavity_reply(data: dict[str, Any], execution_time: float) -> dict[str, Any]:
+    """The enclosed_volume reply: the cavities in words, and warnings."""
+    between = _listed([str(n) for n in data.get("components") or []])
+    warnings = []
+    count = data.get("cavity_count") or 0
+    if data.get("closed"):
+        largest = (data.get("cavities") or [{}])[0]
+        message = (
+            f"{count} closed {'cavity' if count == 1 else 'cavities'} between "
+            f"{between}: {data.get('total_mm3'):g} mm³ ({data.get('total_ml'):g} ml)"
+        )
+        if count > 1:
+            message += (
+                f"; the largest {largest.get('volume_mm3'):g} mm³ at "
+                f"{largest.get('centre_mm')} mm"
+            )
+        else:
+            message += f", centred at {largest.get('centre_mm')} mm"
+    else:
+        message = (
+            f"No closed cavity between {between}: the space they bound is open, "
+            "or they enclose nothing"
+        )
+        warnings.append(
+            "If a chamber was expected, it leaks: a gap between two of them "
+            "(measure_clearance finds it) or an opening joins it to the outside. "
+            "With box_mm, space the box cuts through counts as open too."
+        )
+    ignored = data.get("ignored") or {}
+    if ignored.get("count"):
+        warnings.append(
+            f"{ignored['count']} piece(s) under min_volume_mm3, "
+            f"{ignored.get('volume_mm3'):g} mm³ in all, were left out (slivers "
+            "where faces meet)."
+        )
+    warnings += _skipped(data, "Not included")
+    reply: dict[str, Any] = {
+        "status": "success",
+        "message": message,
+        "data": data,
+        "execution_time": execution_time,
+    }
+    if warnings:
+        reply["warning"] = " ".join(warnings)
+    return reply
+
+
 async def register_analysis_tools(
     mcp: FastMCP, adapter: SolidWorksAdapter, config: dict[str, Any]
 ) -> int:
@@ -1509,6 +1785,90 @@ async def register_analysis_tools(
         require_success(result, context="Failed to sweep the turn")
         data = result.data if isinstance(result.data, dict) else {}
         return _rotation_reply(input_data, data, result.execution_time)
+
+    @mcp.tool()
+    async def linear_travel(input_data: LinearTravelInput) -> dict[str, Any]:
+        """Slide a body or component along a direction and find where it first hits each way, and its free travel.
+
+        Use it for strokes and depths: a plunger's stroke, how far a button
+        presses, a bottle's screw-in depth. In a part it slides a body; in an
+        assembly, a component. It steps out from where it is (0) both ways,
+        crosses free space in one jump when the gap is known, narrows each
+        contact to `tolerance_mm` and names what it hit and the face. Overlap
+        is contact, so faces resting together don't stop it; others it
+        already overlaps are left out (`left_out`). For a turn, use
+        `rotation_clearance`. Needs: an open part or assembly. Changes: in an
+        assembly, the component's placement while it runs; it is put back
+        after. In a part, nothing (temporary copies). Returns: `data` with
+        `positive` and `negative` (`first_contact_mm`, `free_to_mm`, `hit`),
+        `free_travel_mm`, `start_clearance_mm`, `left_out` and `samples`.
+
+        Args:
+            input_data: The slide. `moving` and `axis` are required; `others`
+                (all), `axis_frame` (assembly), `range_mm` ([-50, 50]),
+                `step_mm` (1) and `tolerance_mm` (0.01) have defaults.
+
+        Returns:
+            dict[str, Any]: The search.
+        """
+        input_data = normalize_input(input_data, LinearTravelInput)
+        require_capability(
+            adapter,
+            "linear_travel",
+            "The active adapter does not support linear_travel; nothing was slid.",
+        )
+        result = await adapter.linear_travel(
+            input_data.moving,
+            input_data.axis_vector(),
+            input_data.others,
+            input_data.axis_frame,
+            input_data.range_mm,
+            input_data.step_mm,
+            input_data.tolerance_mm,
+        )
+        require_success(result, context="Failed to slide it along the line")
+        data = result.data if isinstance(result.data, dict) else {}
+        return _travel_reply(input_data, data, result.execution_time)
+
+    @mcp.tool()
+    async def enclosed_volume(
+        input_data: EnclosedVolumeInput | None = None,
+    ) -> dict[str, Any]:
+        """Measure the cavities components close between them in an assembly (or bodies in a part): each closed space's volume and box.
+
+        Use it for chambers and doses: the space a cap's bore, a valve and a
+        piston close. Call it at rest and pressed; the dose is the
+        difference. It cuts copies of the components from a box around them
+        and keeps the space that reaches no side of it, so nothing is added
+        to a document. No cavity means a leak: a gap or an opening joins the
+        space to the outside. For a cup filled to a line, use
+        `volume_by_plane` with `enclosed`. Needs: an open assembly or part
+        with solid bodies. Read-only. Returns: `data` with `closed`,
+        `cavities` (largest first: `volume_mm3`, `volume_ml`, `box_mm`,
+        `centre_mm`), `cavity_count`, `total_mm3`, `total_ml`,
+        `open_pieces`, `ignored` and `region_mm`.
+
+        Args:
+            input_data: Nothing is required: `components` (every shown one),
+                `box_mm` (around them) and `min_volume_mm3` (0.01) have
+                defaults.
+
+        Returns:
+            dict[str, Any]: The cavities.
+        """
+        input_data = normalize_input(input_data, EnclosedVolumeInput)
+        require_capability(
+            adapter,
+            "enclosed_volume",
+            "The active adapter does not support enclosed_volume; nothing was "
+            "measured.",
+        )
+        result = await adapter.enclosed_volume(
+            input_data.components, input_data.box_mm, input_data.min_volume_mm3
+        )
+        require_success(result, context="Failed to measure the enclosed volume")
+        data = result.data if isinstance(result.data, dict) else {}
+        return _cavity_reply(data, result.execution_time)
 
     @mcp.tool()
     async def volume_by_plane(input_data: VolumeByPlaneInput) -> dict[str, Any]:

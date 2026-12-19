@@ -1100,6 +1100,7 @@ _ANSWERS: dict[str, tuple[str, ...]] = {
     "query_geometry": ("data.faces", "data.edges"),
     "cross_section": ("data.regions", "data.loops"),
     "check_interference": ("data.top_pairs",),
+    "enclosed_volume": ("data.cavities",),
 }
 
 

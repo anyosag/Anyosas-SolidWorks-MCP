@@ -231,6 +231,7 @@ _READ_ONLY_OPERATIONS = frozenset(
     {
         "body_clearance",
         "cross_section",
+        "enclosed_volume",
         "get_application_info",
         "get_appearance",
         "get_custom_properties",

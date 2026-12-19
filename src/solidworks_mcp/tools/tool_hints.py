@@ -103,6 +103,8 @@ TOOL_HINTS: dict[str, ToolHints] = {
     "check_wall_thickness": _reads("Check Wall Thickness"),
     "check_printability": _reads("Check Printability"),
     "rotation_clearance": _sets("Sweep Clearance Through a Turn"),
+    "linear_travel": _sets("Find Travel Along a Line"),
+    "enclosed_volume": _reads("Measure Enclosed Cavities"),
     "volume_by_plane": _reads("Measure Volume By Plane"),
     "cross_section": _reads("Measure Cross-Section at a Plane"),
     "query_geometry": _reads("Query Geometry Near a Point"),

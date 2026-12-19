@@ -4,7 +4,7 @@ Extract engineering properties from models: mass, volume, centre of mass, moment
 
 > **Prerequisite:** An active model (part or assembly) with solid geometry.
 
-**Total tools in this category: 12**
+**Total tools in this category: 14**
 
 ---
 
@@ -169,6 +169,58 @@ Turn a body or component about an axis through a point, over an angle range, and
   "pivot_mm": [],
   "range_deg": []
 }
+```
+
+---
+
+### `linear_travel`
+
+Slide a body or component along a direction and find where it first hits each way, and its free travel.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `moving` | `str` | ✅ | `` | What slides: a body (`list_bodies`) in a part, a component (`list_components`) in an assembly, e.g. 'Plunger-1' |
+| `axis` | `str | List[float]` | ✅ | `` | The direction it slides: 'x', 'y', 'z', '-x', '-y', '-z' or [x, y, z]; positive distances go along it |
+| `axis_frame` | `Literal['assembly', 'moving']` | — | `assembly` | 'moving': `axis` is in the moving component's own axes ('z' for a plunger modelled along its part's Z) |
+| `others` | `List[str]?` | — | `None` | What it must not hit; every other body or shown component by default |
+| `range_mm` | `List[float]` | ✅ | `` | [from, to] mm, from at most 0 to at least 0 (0 is where it is now); one way only: [0, 30]. Default [-50, 50] |
+| `step_mm` | `float` | — | `1.0` | The coarse step, mm; a wall thinner than a step can be missed |
+| `tolerance_mm` | `float` | — | `0.01` | How finely contacts are found, mm |
+
+**Sample call:**
+
+```json
+{
+  "moving": "example",
+  "axis": "example",
+  "range_mm": []
+}
+```
+
+---
+
+### `enclosed_volume`
+
+Measure the cavities components close between them in an assembly (or bodies in a part): each closed space's volume and box.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `components` | `List[str]?` | — | `None` | What closes the space: components (`list_components`) in an assembly, bodies (`list_bodies`) in a part; every shown one by default |
+| `box_mm` | `List[float]?` | — | `None` | Look only inside this box, [x1, y1, z1, x2, y2, z2] mm (two opposite corners); space it cuts through counts as open. Around them by default |
+| `min_volume_mm3` | `float` | — | `0.01` | Ignore cavities smaller than this, mm³ (slivers where faces touch) |
+
+**Sample call:**
+
+```json
+{}
 ```
 
 ---

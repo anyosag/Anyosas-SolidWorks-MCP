@@ -2165,6 +2165,36 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             ),
         )
 
+    async def linear_travel(
+        self,
+        moving: str,
+        direction: list[float],
+        others: list[str] | None = None,
+        axis_frame: str = "assembly",
+        range_mm: list[float] | None = None,
+        step_mm: float = 1.0,
+        tolerance_mm: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Slide a part along a line for its contacts using pool."""
+        return await self._execute_with_pool(
+            "linear_travel",
+            lambda adapter: adapter.linear_travel(
+                moving, direction, others, axis_frame, range_mm, step_mm, tolerance_mm
+            ),
+        )
+
+    async def enclosed_volume(
+        self,
+        components: list[str] | None = None,
+        box_mm: list[float] | None = None,
+        min_volume_mm3: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Measure the cavities components close using pool."""
+        return await self._execute_with_pool(
+            "enclosed_volume",
+            lambda adapter: adapter.enclosed_volume(components, box_mm, min_volume_mm3),
+        )
+
     async def volume_by_plane(
         self,
         plane: str | None = None,

@@ -756,6 +756,9 @@ _UNREAD_MATES = object()
 class _ComponentTurn:
     """Turning one component and putting it back (``IComponent2.Transform2``)."""
 
+    #: The operation the log names when the component can't be put back.
+    operation = "rotation_clearance"
+
     def __init__(
         self,
         adapter: Any,
@@ -799,16 +802,16 @@ class _ComponentTurn:
                     ).GetMates(),
                 )
             )
-            raise RuntimeError(
-                f"SolidWorks kept {self.label} where it was when it was turned"
-                + (
-                    f": its {len(mates)} mate(s) likely hold it. Suppress the mate "
-                    "that fixes its angle (keep the hinge's concentric one) and try "
-                    "again."
-                    if mates
-                    else "; check that a pattern or an in-context reference doesn't hold it."
-                )
-            )
+            raise RuntimeError(self.held(len(mates)))
+
+    def held(self, mates: int) -> str:
+        """Why the placement didn't take: ``mates`` mates, or something else."""
+        return f"SolidWorks kept {self.label} where it was when it was turned" + (
+            f": its {mates} mate(s) likely hold it. Suppress the mate that fixes "
+            "its angle (keep the hinge's concentric one) and try again."
+            if mates
+            else "; check that a pattern or an in-context reference doesn't hold it."
+        )
 
     def restore(self) -> bool:
         """Put the original placement and fixed state back; True when it is back.
@@ -836,7 +839,7 @@ class _ComponentTurn:
         back = after is not None and _matches(after, self.start[9:12], rows)
         if not back:
             logger.warning(
-                "rotation_clearance could not put {} back at its placement", self.label
+                "{} could not put {} back at its placement", self.operation, self.label
             )
         return back
 

@@ -2666,6 +2666,61 @@ class SolidWorksAdapter(ABC):
             error="rotation_clearance is not implemented by this adapter",
         )
 
+    async def linear_travel(
+        self,
+        moving: str,
+        direction: list[float],
+        others: list[str] | None = None,
+        axis_frame: str = "assembly",
+        range_mm: list[float] | None = None,
+        step_mm: float = 1.0,
+        tolerance_mm: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Slide a body (part) or component (assembly) along a direction.
+
+        Args:
+            moving (str): The body or component that slides.
+            direction (list[float]): The direction it slides (unit vector).
+            others (list[str] | None): What it must not hit; every other one.
+            axis_frame (str): ``assembly``, or ``moving`` for a direction in
+                the moving component's own axes.
+            range_mm (list[float] | None): ``[from, to]``, 0 inside it.
+            step_mm (float): The coarse step.
+            tolerance_mm (float): How finely contacts are found.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``positive`` and ``negative`` first
+            contacts and what they hit, ``free_travel_mm`` and the samples,
+            or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="linear_travel is not implemented by this adapter",
+        )
+
+    async def enclosed_volume(
+        self,
+        components: list[str] | None = None,
+        box_mm: list[float] | None = None,
+        min_volume_mm3: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Measure the cavities components (or a part's bodies) close between them.
+
+        Args:
+            components (list[str] | None): The components (or bodies); all
+                shown ones when None.
+            box_mm (list[float] | None): Where to look; around them when None.
+            min_volume_mm3 (float): Smaller cavities are ignored.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``closed``, ``cavities`` and
+            ``total_mm3``, or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="enclosed_volume is not implemented by this adapter",
+        )
+
     async def volume_by_plane(
         self,
         plane: str | None = None,

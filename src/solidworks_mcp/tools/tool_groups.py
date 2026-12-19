@@ -133,6 +133,8 @@ TOOL_GROUPS: dict[str, str] = {
     "export_assembly_parts_stl": "assembly",
     "check_interference": "assembly",
     "rotation_clearance": "assembly",
+    "linear_travel": "assembly",
+    "enclosed_volume": "assembly",
     # bodies kept in other modules
     "save_body_as_part": "bodies",
     "resplit_bodies": "bodies",

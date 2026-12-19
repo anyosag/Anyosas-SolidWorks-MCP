@@ -6286,6 +6286,188 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             execution_time=self._delays["model_operation"],
         )
 
+    def _mock_solids(
+        self, names: list[str] | None, role: str, leave_out: str | None = None
+    ) -> tuple[str, dict[str, list[float]], list[dict[str, str]]] | str:
+        """The named bodies' or components' boxes (mm, placed), or the refusal.
+
+        Without names, every body, or every shown component with a box (the
+        rest are ``skipped``), but ``leave_out``.
+        """
+        from .solidworks.clearance import transform_box
+
+        if self._current_model.type == "Part":
+            store = self._mock_bodies()
+            chosen = names or [n for n in store if n != leave_out]
+            missing = self._mock_missing(chosen)
+            if missing is not None:
+                return str(missing.error)
+            return "bodies", {n: list(store[n]["box"]) for n in chosen}, []
+        chosen = names or [n for n in self._components if n != leave_out]
+        absent = [n for n in chosen if n not in self._components]
+        if absent:
+            return (
+                f"Component(s) not found: {', '.join(absent)}. "
+                f"The assembly holds: {', '.join(self._components)}."
+            )
+        boxes: dict[str, list[float]] = {}
+        skipped: list[dict[str, str]] = []
+        for name in chosen:
+            box = self.component_boxes_mm.get(name, self._DEFAULT_COMPONENT_BOX_MM)
+            if not names and not self._component_visibility.get(name, True):
+                skipped.append({"name": name, "why": "hidden"})
+            elif box is None and names:
+                return (
+                    f"Invalid request: {role} {name!r} holds no solid body, so "
+                    "there is nothing of it to measure."
+                )
+            elif box is None:
+                skipped.append({"name": name, "why": "no solid body"})
+            else:
+                boxes[name] = transform_box(box, *self._mock_placement(name))
+        return "components", boxes, skipped
+
+    async def linear_travel(
+        self,
+        moving: str,
+        direction: list[float],
+        others: list[str] | None = None,
+        axis_frame: str = "assembly",
+        range_mm: list[float] | None = None,
+        step_mm: float = 1.0,
+        tolerance_mm: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock a slide's contacts: the real search, on each one's box.
+
+        A part's bodies and an assembly's components stand in for their boxes
+        (``part_bodies_mm``, ``component_boxes_mm``); nothing moves.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks.linear_travel import box_travel, in_frame, range_problem
+        from .solidworks.placement import unit_vector
+
+        model = self._current_model
+        if model is None:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="No active model"
+            )
+        if model.type not in ("Part", "Assembly"):
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=(
+                    "linear_travel needs an active part or assembly document "
+                    f"(active document is {model.type.lower()})."
+                ),
+            )
+        span = list(range_mm or (-50.0, 50.0))
+        problem = range_problem(span, step_mm, tolerance_mm)
+        if problem:
+            return self._mock_invalid(problem)
+        if others and moving in others:
+            return self._mock_invalid(
+                f"{moving!r} is the one that slides; leave it out of others."
+            )
+        own = self._mock_solids([moving], "moving")
+        if isinstance(own, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=own)
+        found = self._mock_solids(list(others or []), "other", leave_out=moving)
+        if isinstance(found, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=found)
+        kind, boxes, skipped = found
+        if not boxes:
+            return self._mock_invalid("there is nothing to slide it against.")
+        rows = self._mock_placement(moving)[0] if kind == "components" else None
+        u = in_frame(direction, rows) if rows and axis_frame == "moving" else None
+        await asyncio.sleep(self._delays["model_operation"])
+        data = box_travel(
+            own[1][moving],
+            boxes,
+            u or unit_vector(direction),
+            span,
+            step_mm,
+            tolerance_mm,
+        )
+        extra: dict[str, Any] = {}
+        if kind == "components":
+            extra = {
+                "axis_frame": axis_frame,
+                "skipped": skipped,
+                "restored": True,
+                "mates": 0,
+            }
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={"kind": kind, "moving": moving, **data, **extra},
+            execution_time=self._delays["model_operation"],
+        )
+
+    async def enclosed_volume(
+        self,
+        components: list[str] | None = None,
+        box_mm: list[float] | None = None,
+        min_volume_mm3: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock the cavities: each body or component stands in for its box.
+
+        Boxes do close space between them (six plates make a closed box), so
+        the cells of space they leave are joined and sorted as the real
+        adapter sorts its pieces (``enclosed_volume.box_cavities``).
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks.enclosed_volume import (
+            around,
+            box_cavities,
+            box_problem,
+            cavity_reply,
+            corner_box,
+        )
+
+        model = self._current_model
+        if model is None:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="No active model"
+            )
+        if model.type not in ("Part", "Assembly"):
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=(
+                    "enclosed_volume needs an active part or assembly document "
+                    f"(active document is {model.type.lower()})."
+                ),
+            )
+        problem = box_problem(box_mm)
+        if problem:
+            return self._mock_invalid(problem)
+        if components and len(set(components)) != len(components):
+            return self._mock_invalid("components names one twice.")
+        found = self._mock_solids(list(components or []), "component")
+        if isinstance(found, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=found)
+        kind, boxes, skipped = found
+        if not boxes:
+            return self._mock_invalid(
+                "no shown component of the assembly holds a solid body."
+            )
+        await asyncio.sleep(self._delays["model_operation"])
+        cavities, open_pieces = box_cavities(list(boxes.values()), box_mm)
+        region = corner_box(box_mm) if box_mm else around(list(boxes.values()))
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={
+                "kind": kind,
+                "components": list(boxes),
+                "skipped": skipped,
+                "region_mm": [round(float(v), 4) + 0.0 for v in region],
+                "region": "given" if box_mm else "around",
+                **cavity_reply(cavities, open_pieces, min_volume_mm3),
+            },
+            execution_time=self._delays["model_operation"],
+        )
+
     #: The mock's default planes: a point on each (mm) and its normal.
     _MOCK_PLANES: dict[str, tuple[list[float], list[float]]] = {
         "Front Plane": ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),

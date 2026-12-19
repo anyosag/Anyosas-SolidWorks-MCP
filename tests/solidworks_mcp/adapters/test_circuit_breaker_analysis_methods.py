@@ -16,6 +16,11 @@ _CALLS: list[tuple[str, tuple[Any, ...]]] = [
         "rotation_clearance",
         ("lid-1", "base-1", [0, 0, 1], [0, 5, 0], [0, 170], 2.0, 0.05),
     ),
+    (
+        "linear_travel",
+        ("plunger-1", [0, 0, 1], ["cap-1"], "moving", [0, 30], 0.5, 0.005),
+    ),
+    ("enclosed_volume", (["cup-1", "lid-1"], [0, 0, 0, 10, 10, 10], 1.0)),
     ("volume_by_plane", (None, [0, 4, 0], [0, 1, 0], ["Cup"], True, 1.15)),
     (
         "cross_section",

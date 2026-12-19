@@ -105,6 +105,8 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "get_material_properties": _PLANNED,
     "query_geometry": _UNCHECKED,
     "rotation_clearance": _UNCHECKED,
+    "linear_travel": _UNCHECKED,
+    "enclosed_volume": _UNCHECKED,
     "verify_model": _STABLE,
     "volume_by_plane": _UNCHECKED,
     # automation
