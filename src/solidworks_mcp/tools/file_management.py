@@ -371,10 +371,12 @@ class ListFeaturesInput(CompatInput):
     )
     max_assembly_depth: int = Field(
         default=2,
+        ge=0,
         description=(
-            "For Assembly documents, how many levels of sub-assembly to "
-            "recurse into when flattening component features. Ignored for "
-            "Part documents."
+            "For an assembly, how many levels of components to list the "
+            "features of: 0 lists the assembly's own tree only, 1 adds its "
+            "components', 2 their sub-assemblies' components' too. Ignored "
+            "for a part"
         ),
     )
     include_standard: bool = Field(
@@ -1277,7 +1279,8 @@ async def register_file_management_tools(
         planes every tree has, `types` keeps only some kinds (e.g. ["Extrusion",
         "Cut", "Fillet"]) and `last` only the newest N; they apply in that order.
         For an assembly it also lists each component's features, down to
-        `max_assembly_depth` levels. Needs: an open part or assembly. Read-only.
+        `max_assembly_depth` levels (0: the assembly's own tree only). Needs: an
+        open part or assembly. Read-only.
         Returns: `features` (each with `name`, `type`, `suppressed` and, in an
         assembly, `component`), `count`, `total` (before the filters) and, when
         components are listed, `assembly_tree`, the same list grouped by component.

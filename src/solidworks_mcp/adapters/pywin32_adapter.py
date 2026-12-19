@@ -2183,14 +2183,18 @@ class _FeatureSelectionService:
 
         Args:
             include_suppressed: Include suppressed features when ``True``.
-            max_assembly_depth: Sub-assembly recursion budget. Ignored for
-                Part documents.
+            max_assembly_depth: How many levels of components to list: 0 is
+                the assembly's own tree alone (a GlauCO session's depth 0
+                still gave its parts' features, 259 rows), 1 adds its
+                components' features. Ignored for Part documents.
 
         Returns:
             list[dict[str, Any]]: Ordered, flattened feature descriptors.
         """
         document = self._adapter.currentModel
         features = self._list_document_features(document, include_suppressed)
+        if max_assembly_depth < 1:
+            return features
 
         # GetType resolves as a property (not a method) on some COM dispatch
         # instances - notably a freshly-fetched swApp.ActiveDoc, as opposed

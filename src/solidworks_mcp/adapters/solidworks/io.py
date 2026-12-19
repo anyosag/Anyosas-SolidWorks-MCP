@@ -104,22 +104,79 @@ _MATE_ALIGNMENTS: dict[str, int] = {
 #: ``IDimension.GetType()`` (swDimensionParamType_e, read from swconst.tlb):
 #: what a dimension measures, the unit the tools use for it, and the factor
 #: from that unit to ``SystemValue`` (metres, radians, or the count itself).
-#: An unknown type is treated as a length, as every dimension was before.
-DIMENSION_KINDS: dict[int, tuple[str, str, float]] = {
+DIMENSION_KINDS: dict[int, tuple[str, str | None, float]] = {
     0: ("length", "mm", 0.001),
     1: ("angle", "deg", math.pi / 180.0),
     2: ("count", "count", 1.0),
 }
 
+#: A value with no unit that may have decimals, such as a thread's
+#: revolutions (a SweepThread's D5): ``SystemValue`` is the number itself.
+NUMBER_KIND: tuple[str, str | None, float] = ("number", None, 1.0)
 
-def dimension_kind(adapter: Any, dimension: Any) -> tuple[str, str, float]:
-    """``(kind, unit, factor)`` for an ``IDimension``, from its ``GetType()``."""
+#: ``IDisplayDimension.GetType()`` (``swDimensionType_e``) values that
+#: measure an angle: ``swAngularDimension``, ``swAngularOrdinateDimension``.
+ANGULAR_DISPLAY_TYPES = frozenset({3, 16})
+
+
+def _has_no_unit(adapter: Any, dimension: Any) -> bool:
+    """Whether a dimension's value is a plain number, by its two values.
+
+    ``Value`` is in the document's units and ``SystemValue`` in metres or
+    radians, so a length in a millimetre part reads 3 and 0.003; a number
+    with no unit reads the same in both. A length in a part whose length
+    unit is the metre reads the same too, so the document's unit is asked
+    then (``equations.document_units``); a zero, or a value or unit that
+    can't be read, says nothing.
+    """
+    from .equations import document_units
+
+    value = adapter._attempt(lambda: dimension.Value, default=None)
+    system = adapter._attempt(lambda: dimension.SystemValue, default=None)
+    numbers = all(
+        isinstance(v, int | float) and not isinstance(v, bool) for v in (value, system)
+    )
+    if not numbers or not system or not math.isclose(value, system, rel_tol=1e-9):
+        return False
+    unit = document_units(adapter, adapter.currentModel)
+    return unit is not None and unit != "m"
+
+
+def dimension_kind(
+    adapter: Any, dimension: Any, display: Any = None
+) -> tuple[str, str | None, float]:
+    """``(kind, unit, factor)`` for an ``IDimension``.
+
+    ``GetType()`` (``swDimensionParamType_e``) names an angle or a count. A
+    length, or a type it doesn't name (``swDimensionParamTypeUnknown``, -1,
+    or no answer), is checked further, as a thread's revolution count was
+    read as 3000 mm (GlauCO session, 2026-12-19):
+
+    * an unnamed type whose display dimension (``display``, an
+      ``IDisplayDimension``) is angular (:data:`ANGULAR_DISPLAY_TYPES`) is an
+      angle;
+    * one whose ``Value`` and ``SystemValue`` agree is a plain number
+      (:data:`NUMBER_KIND`: units None, decimals kept), unless the part's
+      length unit is the metre (:func:`_has_no_unit`);
+    * anything else is a length, as every dimension was before.
+    """
     dimension = _sw_type_info.flagged(dimension, "IDimension")
     code = adapter._attempt(lambda: dimension.GetType(), default=None)
-    try:
-        return DIMENSION_KINDS[int(code)]
-    except (TypeError, ValueError, KeyError):
-        return DIMENSION_KINDS[0]
+    known = (
+        DIMENSION_KINDS.get(int(code))
+        if isinstance(code, int | float) and not isinstance(code, bool)
+        else None
+    )
+    if known is not None and known[0] != "length":
+        return known
+    if known is None and display is not None:
+        _sw_type_info.flag_members(display, "GetType")
+        shape = adapter._attempt(lambda: display.GetType(), default=None)
+        if shape in ANGULAR_DISPLAY_TYPES:
+            return DIMENSION_KINDS[1]
+    if _has_no_unit(adapter, dimension):
+        return NUMBER_KIND
+    return DIMENSION_KINDS[0]
 
 
 def document_names(title: Any, path: Any) -> set[str]:
@@ -2523,9 +2580,11 @@ class SolidWorksIOMixin:
                 ``"all"`` or names; ``configurations.read_dimension``).
 
         Returns:
-            AdapterResult[dict[str, Any]]: ``value``, ``units`` (``mm``, ``deg``
-            or ``count``) and ``kind`` (``length``, ``angle`` or ``count``);
-            with ``configurations``, ``by_configuration`` (each one's value).
+            AdapterResult[dict[str, Any]]: ``value``, ``units`` (``mm``,
+            ``deg``, ``count``, or None for a number) and ``kind``
+            (``length``, ``angle``, ``count`` or ``number``:
+            :func:`dimension_kind`); with ``configurations``,
+            ``by_configuration`` (each one's value).
         """
         from . import configurations as configs
 
@@ -2579,10 +2638,11 @@ class SolidWorksIOMixin:
     ) -> AdapterResult[dict[str, Any]]:
         """Set a named model dimension and rebuild.
 
-        The unit follows what the dimension measures (``IDimension.GetType``):
-        millimetres for a length, degrees for an angle, and a whole number for
-        a count such as a pattern's instances. Before, every value was taken as
-        millimetres, so a count of 2 became 0.002 and 180 degrees 0.18 rad.
+        The unit follows what the dimension measures (:func:`dimension_kind`):
+        millimetres for a length, degrees for an angle, a whole number for a
+        count such as a pattern's instances, and the number itself for one
+        with no unit (a thread's revolutions). Before, every value was taken
+        as millimetres, so a count of 2 became 0.002 and 180 degrees 0.18 rad.
 
         Args:
             name: Fully-qualified dimension name.
@@ -2684,8 +2744,9 @@ class SolidWorksIOMixin:
                 after, target, rel_tol=1e-9, abs_tol=1e-12
             ):
                 kept = from_system_value(after, kind, factor)
+                shown = f"{kept:g} {unit}" if unit else f"{kept:g}"
                 raise Exception(
-                    f"SolidWorks kept dimension '{name}' at {kept:g} {unit}, not "
+                    f"SolidWorks kept dimension '{name}' at {shown}, not "
                     f"{value:g}: it may be a driven (reference) dimension, or "
                     "set by an equation or a design table."
                 )

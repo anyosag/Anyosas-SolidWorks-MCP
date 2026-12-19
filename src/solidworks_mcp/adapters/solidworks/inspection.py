@@ -341,7 +341,9 @@ _READ_KINDS = (
 
 def feature_dimensions(adapter: Any, feature: Any) -> list[dict[str, Any]]:
     """A feature's display dimensions: ``name`` (as ``set_dimension`` takes it),
-    ``value`` and ``units`` (mm, deg or count).
+    ``value`` and ``units`` (mm, deg, count, or None for a number with no
+    unit such as a thread's revolutions: ``io.dimension_kind``, given the
+    display dimension too).
     """
     from .documentation import _strip_document_suffix
     from .io import dimension_kind, from_system_value
@@ -353,7 +355,7 @@ def feature_dimensions(adapter: Any, feature: Any) -> list[dict[str, Any]]:
         _flag(adapter, display, "GetDimension2")
         dimension = _attempt(adapter, lambda d=display: d.GetDimension2(0))
         if dimension is not None:
-            kind, unit, factor = dimension_kind(adapter, dimension)
+            kind, unit, factor = dimension_kind(adapter, dimension, display)
             system = _attempt(adapter, lambda d=dimension: d.SystemValue)
             dimensions.append(
                 {

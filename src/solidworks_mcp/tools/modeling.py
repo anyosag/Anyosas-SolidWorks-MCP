@@ -55,18 +55,27 @@ from .tool_boundary import (
 # Input schemas using Python 3.14 built-in types
 
 
-def _with_units(value: Any, units: str) -> str:
-    """``12 mm``, ``180 deg`` or ``2 (count)`` for a reply message."""
+def _with_units(value: Any, units: str | None) -> str:
+    """``12 mm``, ``180 deg``, ``2 (count)`` or ``2.25`` (no unit) for a message."""
     shown = f"{value:g}" if isinstance(value, int | float) else str(value)
+    if units is None:
+        return shown
     return f"{shown} (count)" if units == "count" else f"{shown} {units}"
 
 
-def _per_configuration(values: dict[str, Any], units: str) -> str:
+def _per_configuration(values: dict[str, Any], units: str | None) -> str:
     """``Rest 10 mm, Pressed 4 mm`` for a reply message (unreadable: "?")."""
     return ", ".join(
         f"{config} {'?' if value is None else _with_units(value, units)}"
         for config, value in values.items()
     )
+
+
+def _dimension_units(data: Any) -> str | None:
+    """A dimension reply's ``units``: None for a ``number`` (no unit), else mm by default."""
+    if _result_value(data, "kind") == "number":
+        return None
+    return str(_result_value(data, "units", default="mm"))
 
 
 def _result_value(data: Any, *keys: str, default: Any = None) -> Any:
@@ -3838,7 +3847,8 @@ async def register_modeling_tools(
         configurations too. Needs: an open part or assembly. Read-only. Returns:
         `dimension` with `name`, `value` (active configuration), `units` and `kind`:
         mm for a length, degrees (`deg`) for an angle, a whole number for a count
-        such as a pattern's instances; `by_configuration` with `configurations`.
+        such as a pattern's instances, `units` null for a `number` such as a
+        thread's revolutions; `by_configuration` with `configurations`.
 
         Args:
             input_data: The dimension. Give `name` (or `dimension_name`), e.g.
@@ -3855,7 +3865,7 @@ async def register_modeling_tools(
         require_success(result, context="Failed to get dimension")
         value = result.data
         dimension_value = _result_value(value, "value", default=value)
-        dimension_units = _result_value(value, "units", default="mm")
+        dimension_units = _dimension_units(value)
         dimension = {
             "name": input_data.name,
             "value": dimension_value,
@@ -3885,14 +3895,15 @@ async def register_modeling_tools(
         `list_model_dimensions` and check the result with `rebuild_model` or
         `verify_model`. The value is in the dimension's own unit: millimetres for
         a length, degrees for an angle, a whole number for a count (a pattern's
-        instances). With several configurations, `configurations` says where
-        ("this", "all" or names); a distance or angle mate's value is its
-        dimension (`add_mate`'s `dimension`). A dimension an equation sets
-        (`driven_by`) is refused before anything is written; change it with
-        `set_equations`. Needs: an open part or assembly. Changes: the dimension
-        and the geometry it drives. Returns: `dimension_update` with `name`,
-        `old_value`, `new_value` (read back), `units` and `kind`; with
-        `configurations`, `by_configuration`.
+        instances), the number itself for a `number`. With several
+        configurations, `configurations` says where ("this", "all" or names);
+        a distance or angle mate's value is its dimension (`add_mate`'s
+        `dimension`). A dimension an equation sets (`driven_by`) is refused
+        before anything is written; change it with `set_equations`. Needs: an
+        open part or assembly. Changes: the dimension and the geometry it
+        drives. Returns: `dimension_update` with `name`, `old_value`,
+        `new_value` (read back), `units` and `kind`; with `configurations`,
+        `by_configuration`.
 
         Args:
             input_data: The change. `value` is required, with `name` (or
@@ -3911,7 +3922,7 @@ async def register_modeling_tools(
 
         require_success(result, context="Failed to set dimension")
         payload = result.data
-        units = _result_value(payload, "units", default="mm")
+        units = _dimension_units(payload)
         new_value = _result_value(payload, "new_value", default=input_data.value)
         update = {
             "name": input_data.name,

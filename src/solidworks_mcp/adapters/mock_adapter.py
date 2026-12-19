@@ -943,8 +943,9 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
 
         Args:
             include_suppressed (bool): The include suppressed value. Defaults to False.
-            max_assembly_depth (int): Sub-assembly recursion budget. Ignored
-                for non-Assembly models. Defaults to 2.
+            max_assembly_depth (int): How many levels of components to list;
+                0 is the assembly's own tree alone. Ignored for non-Assembly
+                models. Defaults to 2.
 
         Returns:
             AdapterResult[list[dict[str, Any]]]: The result produced by the operation.
@@ -958,7 +959,7 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         await asyncio.sleep(self._delays["feature_operation"] / 2)
         self._operation_count += 1
 
-        is_assembly = self._current_model.type == "Assembly"
+        is_assembly = self._current_model.type == "Assembly" and max_assembly_depth > 0
 
         # Seed realistic feature names for empty mock state.
         if not self._features:

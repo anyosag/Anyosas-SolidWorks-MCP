@@ -25,11 +25,43 @@ def _ok(data: dict[str, Any]) -> AdapterResult[Any]:
 
 @pytest.mark.parametrize(
     ("value", "units", "text"),
-    [(12.5, "mm", "12.5 mm"), (180.0, "deg", "180 deg"), (2.0, "count", "2 (count)")],
+    [
+        (12.5, "mm", "12.5 mm"),
+        (180.0, "deg", "180 deg"),
+        (2.0, "count", "2 (count)"),
+        (2.25, None, "2.25"),
+    ],
 )
-def test_values_are_shown_with_their_unit(value: float, units: str, text: str) -> None:
+def test_values_are_shown_with_their_unit(
+    value: float, units: str | None, text: str
+) -> None:
     assert _with_units(value, units) == text
     assert _with_units("n/a", "mm") == "n/a mm"
+
+
+async def test_a_threads_revolutions_are_a_number_with_no_unit(
+    mock_config: Any,
+) -> None:
+    """GlauCO: a SweepThread's D5 was 3000 "mm" for 3 turns."""
+    adapter = MockSolidWorksAdapter({})
+    adapter.get_dimension = AsyncMock(  # type: ignore[method-assign]
+        return_value=_ok({"value": 3.0, "units": None, "kind": "number"})
+    )
+    adapter.set_dimension = AsyncMock(  # type: ignore[method-assign]
+        return_value=_ok(
+            {"old_value": 3.0, "new_value": 2.25, "units": None, "kind": "number"}
+        )
+    )
+    tools = await _tools(adapter, mock_config)
+
+    read = await tools["get_dimension"]({"name": "D5@SweepThread1"})
+    changed = await tools["set_dimension"]({"name": "D5@SweepThread1", "value": 2.25})
+
+    assert read["message"] == "Dimension D5@SweepThread1 = 3"
+    assert read["dimension"]["units"] is None
+    assert read["dimension"]["kind"] == "number"
+    assert changed["message"] == "Set dimension D5@SweepThread1 = 2.25"
+    assert changed["dimension_update"]["units"] is None
 
 
 async def test_setting_a_pattern_count_says_it_is_a_count(mock_config: Any) -> None:

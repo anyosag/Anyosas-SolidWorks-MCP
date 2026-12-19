@@ -685,10 +685,11 @@ class SolidWorksAdapter(ABC):
             include_suppressed (bool): The include suppressed value. Defaults to False.
                 Applied independently to the assembly's own features and to
                 each component's features.
-            max_assembly_depth (int): How many levels of sub-assembly to
-                recurse into. Defaults to 2. Ignored for Part documents. A
-                component beyond the configured depth still appears in the
-                result as a single descriptor (name + path), not expanded.
+            max_assembly_depth (int): How many levels of components to
+                list. Defaults to 2. Ignored for Part documents. 0 lists the
+                assembly's own features only. A sub-assembly beyond the
+                configured depth still appears in the result as a single
+                descriptor (name + path), not expanded.
 
         Returns:
             AdapterResult[list[dict[str, Any]]]: The result produced by the operation.

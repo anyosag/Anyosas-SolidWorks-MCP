@@ -22,11 +22,22 @@ LENGTH, ANGLE, COUNT = 0, 1, 2
 
 
 class _Dimension:
-    """An ``IDimension`` whose ``SystemValue`` SolidWorks may refuse to change."""
+    """An ``IDimension`` whose ``SystemValue`` SolidWorks may refuse to change.
 
-    def __init__(self, kind: int | None, system_value: float, keeps: bool = False):
+    ``value`` is its ``Value`` in the document's units; None leaves ``Value``
+    unreadable, as the fakes before it were.
+    """
+
+    def __init__(
+        self,
+        kind: int | None,
+        system_value: float,
+        keeps: bool = False,
+        value: float | None = None,
+    ):
         self.kind = kind
         self._value = system_value
+        self._document_value = value
         self.keeps = keeps
         self.written: list[float] = []
 
@@ -34,6 +45,12 @@ class _Dimension:
         if self.kind is None:
             raise AttributeError("GetType")
         return self.kind
+
+    @property
+    def Value(self) -> float:  # noqa: N802 - COM name
+        if self._document_value is None:
+            raise AttributeError("Value")
+        return self._document_value
 
     @property
     def SystemValue(self) -> float:  # noqa: N802 - COM name
@@ -46,10 +63,27 @@ class _Dimension:
             self._value = value
 
 
+class _Extension:
+    """``IModelDocExtension`` with the document's ``swUnitsLinear`` (None: unread)."""
+
+    def __init__(self, length_unit: int | None) -> None:
+        self.length_unit = length_unit
+
+    def GetUserPreferenceInteger(self, which: int, _option: int) -> int:  # noqa: N802
+        assert which == 47  # swUnitsLinear
+        if self.length_unit is None:
+            raise AttributeError("GetUserPreferenceInteger")
+        return self.length_unit
+
+
+MM, METRE = 0, 2  # swLengthUnit_e
+
+
 class _Model:
-    def __init__(self, dimension: Any) -> None:
+    def __init__(self, dimension: Any, length_unit: int | None = MM) -> None:
         self.dimension = dimension
         self.rebuilds = 0
+        self.Extension = _Extension(length_unit)
 
     def Parameter(self, _name: str) -> Any:  # noqa: N802 - COM name
         return self.dimension
@@ -60,8 +94,8 @@ class _Model:
 
 
 class _Harness(SolidWorksIOMixin):
-    def __init__(self, dimension: Any) -> None:
-        self.currentModel = _Model(dimension)
+    def __init__(self, dimension: Any, length_unit: int | None = MM) -> None:
+        self.currentModel = _Model(dimension, length_unit)
 
     def _attempt(self, callback: Any, default: Any = None) -> Any:
         try:
@@ -185,3 +219,90 @@ def test_system_values_in_the_tools_units() -> None:
     assert io.from_system_value(2.0000000001, "count", 1.0) == 2.0
     assert io.from_system_value(math.pi / 4, "angle", math.pi / 180) == 45.0
     assert io.from_system_value(0.0254, "length", 0.001) == 25.4
+    assert io.from_system_value(2.25, "number", 1.0) == 2.25
+
+
+UNKNOWN = -1  # swDimensionParamTypeUnknown
+
+
+@pytest.mark.parametrize(
+    ("kind", "system_value", "value", "length_unit", "expected"),
+    [
+        # GlauCO: a SweepThread's D5, 3 revolutions, read as 3000 mm.
+        (UNKNOWN, 3.0, 3.0, MM, {"value": 3.0, "units": None, "kind": "number"}),
+        (LENGTH, 2.25, 2.25, MM, {"value": 2.25, "units": None, "kind": "number"}),
+        (None, 2.0, 2.0, MM, {"value": 2.0, "units": None, "kind": "number"}),
+        # A length in a metre part reads the same in both values.
+        (LENGTH, 0.5, 0.5, METRE, {"value": 500.0, "units": "mm", "kind": "length"}),
+        # The document's unit unread, a zero, or a real length: a length.
+        (UNKNOWN, 3.0, 3.0, None, {"value": 3000.0, "units": "mm", "kind": "length"}),
+        (UNKNOWN, 0.0, 0.0, MM, {"value": 0.0, "units": "mm", "kind": "length"}),
+        (LENGTH, 0.003, 3.0, MM, {"value": 3.0, "units": "mm", "kind": "length"}),
+        # An angle or a count is never asked further.
+        (ANGLE, 1.0, 1.0, MM, {"value": 57.29578, "units": "deg", "kind": "angle"}),
+        (COUNT, 4.0, 4.0, MM, {"value": 4.0, "units": "count", "kind": "count"}),
+    ],
+)
+async def test_a_number_with_no_unit_is_not_read_as_millimetres(
+    kind: int | None,
+    system_value: float,
+    value: float,
+    length_unit: int | None,
+    expected: dict[str, Any],
+) -> None:
+    dimension = _Dimension(kind, system_value, value=value)
+
+    result = await _Harness(dimension, length_unit).get_dimension("D5@SweepThread1")
+
+    assert result.is_success, result.error
+    assert result.data == pytest.approx(expected) if kind == ANGLE else expected
+
+
+async def test_a_number_is_written_as_itself_and_named_without_a_unit() -> None:
+    turns = _Dimension(UNKNOWN, 3.0, value=3.0)
+
+    result = await _Harness(turns).set_dimension("D5@SweepThread1", 2.25)
+
+    assert result.is_success, result.error
+    assert turns.written == [2.25]
+    assert result.data == {
+        "old_value": 3.0,
+        "new_value": 2.25,
+        "units": None,
+        "kind": "number",
+    }
+
+    kept = _Dimension(UNKNOWN, 3.0, keeps=True, value=3.0)
+    refused = await _Harness(kept).set_dimension("D5@SweepThread1", 4)
+    assert "kept dimension 'D5@SweepThread1' at 3, not 4:" in (refused.error or "")
+
+
+class _Display:
+    """An ``IDisplayDimension`` of a ``swDimensionType_e``."""
+
+    def __init__(self, shape: int) -> None:
+        self.shape = shape
+
+    def GetType(self) -> int:  # noqa: N802 - COM name
+        return self.shape
+
+
+@pytest.mark.parametrize(
+    ("kind", "shape", "expected"),
+    [
+        (UNKNOWN, 3, "angle"),  # swAngularDimension
+        (UNKNOWN, 16, "angle"),  # swAngularOrdinateDimension
+        (UNKNOWN, 2, "length"),  # swLinearDimension
+        (LENGTH, 3, "length"),  # GetType names it: the display isn't asked
+    ],
+)
+def test_an_unnamed_type_takes_an_angle_from_its_display_dimension(
+    kind: int, shape: int, expected: str
+) -> None:
+    harness = _Harness(None)
+
+    found = io.dimension_kind(
+        harness, _Dimension(kind, 0.5, value=500.0), _Display(shape)
+    )
+
+    assert found[0] == expected

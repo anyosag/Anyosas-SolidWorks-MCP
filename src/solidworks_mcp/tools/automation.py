@@ -482,7 +482,8 @@ class WorkflowInput(CompatInput):
             "point with its units, such as `mass_properties.volume`, and the "
             "checks `measured_change`, `mesh_check` and `file_check`) and, for "
             "a read step, its answer, such as `verify_model`'s `checks` or a "
-            "`list_*` tool's list; 'full': each step's whole reply, as "
+            "`list_*` tool's list (`export_image`: its file and the check's "
+            "verdict); 'full': each step's whole reply, as "
             "`result`. A failed step always gives its whole reply."
         ),
     )
@@ -1177,6 +1178,40 @@ def _summary(
     return summary
 
 
+def _image_summary(
+    entry: dict[str, Any], reply: dict[str, Any], warning: str | None = None
+) -> dict[str, Any]:
+    """An ``export_image`` step's summary: its file and its check's verdict.
+
+    Its reply gives the path and the picture's size in ``data`` and again in
+    ``file_check``, with the view's axes and zoom: about 250 tokens a step,
+    ``inline: false`` or not (GlauCO session, 2026-12-19). The summary keeps
+    the file, whether it is a good picture and its size in pixels, once: the
+    message names the file, so ``file_check`` repeats its path only when it
+    differs (a relative path made absolute). ``detail: "full"`` and
+    ``$steps`` references still have the whole reply.
+    """
+    check = reply["file_check"]
+    path = check.get("file_path")
+    verdict: dict[str, Any] = {"format_ok": check.get("format_ok")}
+    if not str(entry.get("message") or "").endswith(str(path)):
+        verdict["file_path"] = path
+    if check.get("width") and check.get("height"):
+        verdict["size_px"] = f"{check['width']}x{check['height']}"
+    summary = {
+        **entry,
+        "file_check": verdict,
+        "execution_time": reply.get("execution_time"),
+    }
+    if warning:
+        summary["warning"] = warning
+    return summary
+
+
+#: Tools whose summary is their own (:func:`_summary` for the rest).
+_SUMMARIES = {"export_image": _image_summary}
+
+
 def _warning_parts(tool: str, warning: Any) -> list[str]:
     """A step's warning, split into its own and its tool's support-level one.
 
@@ -1649,6 +1684,8 @@ End Sub
             skipped = reply.get("status") == _SKIPPED
             if failed or input_data.detail == "full":
                 entry["result"] = reply
+            elif planned.tool in _SUMMARIES:
+                entry = _SUMMARIES[planned.tool](entry, reply, own)
             else:
                 entry = _summary(entry, reply, own, _ANSWERS.get(planned.tool, ()))
             done.append(entry)

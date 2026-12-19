@@ -306,8 +306,9 @@ async def register_engineering_data_tools(
         take. A feature's own sketch (under it in the tree) is listed with its own
         name. Needs: an open part or assembly. Read-only. Returns: `data`, one entry per
         dimension with `full_name`, `feature`, `value` (document units), `system_value`
-        (metres or radians), `kind` (length, angle or count), `units` (what
-        `set_dimension` takes: mm, deg or count), `read_only` and `driven_by` (the
+        (metres or radians), `kind` (length, angle, count or number), `units` (what
+        `set_dimension` takes: mm, deg, count, or null for a number such as a
+        thread's revolutions), `read_only` and `driven_by` (the
         equation that sets it, or null).
 
         Args:
