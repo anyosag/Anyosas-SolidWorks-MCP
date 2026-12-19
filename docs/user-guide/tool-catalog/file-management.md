@@ -4,7 +4,7 @@ Open, save, and manage SolidWorks documents. Load parts and assemblies, save-as 
 
 > **Prerequisite:** SolidWorks running. File-write operations need writable output paths.
 
-**Total tools in this category: 24**
+**Total tools in this category: 25**
 
 ---
 
@@ -541,6 +541,53 @@ Update the part files a multibody master's Save Bodies features already wrote, i
 
 ```json
 {}
+```
+
+---
+
+### `import_model`
+
+Import a STEP, IGES, Parasolid or STL file as a new part, as bodies of the active part, or as a component.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `file_path` | `str` | ✅ | `` | The file: .step/.stp, .igs/.iges, .x_t/.x_b or .stl |
+| `into` | `Literal['new_part', 'active_part', 'active_assembly']` | — | `new_part` | new_part opens it; active_part adds its bodies; active_assembly adds a component |
+| `save_path` | `str?` | — | `None` | The .SLDPRT to write, or its folder; beside the file when omitted |
+| `overwrite` | `bool` | — | `False` | Replace a .SLDPRT there |
+| `at_mm` | `List[float]?` | — | `None` | Into the active part or assembly: its origin's place [x, y, z] |
+| `stl_units` | `Literal['mm', 'cm', 'm', 'in', 'ft']` | — | `mm` | STL: the unit of its numbers (STL has none) |
+| `stl_kind` | `Literal['solid', 'surface', 'graphics']` | — | `solid` | STL: the body to make; graphics has no volume |
+| `max_triangles` | `int` | — | `200000` | STL: refuse a bigger mesh as a solid or surface |
+
+The file is converted to a `.SLDPRT` (beside it unless `save_path` names a
+file or folder; one already there is kept unless `overwrite`). 3D Interconnect
+is off for the import, so the part holds the geometry, not a link, and a STEP
+assembly comes in as one multibody part. The user's import options are put
+back after the call. An STL is read in Python first (triangles, closed,
+volume, size, in `stl_units`), and a solid or surface of more than
+`max_triangles` triangles is refused; a graphics body has no volume.
+
+**Sample calls:**
+
+```json
+{
+  "file_path": "C:\\Temp\\mcp_demo\\supplier_pump.step",
+  "save_path": "C:\\Temp\\mcp_demo\\parts"
+}
+```
+
+```json
+{
+  "file_path": "C:\\Temp\\mcp_demo\\nozzle.stl",
+  "stl_units": "in",
+  "into": "active_assembly",
+  "at_mm": [0, 50, 0]
+}
 ```
 
 ---

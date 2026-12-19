@@ -1940,6 +1940,31 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             ),
         )
 
+    async def import_model(
+        self,
+        file_path: str,
+        save_path: str | None = None,
+        *,
+        into: str | None = None,
+        overwrite: bool = False,
+        stl_units: str = "mm",
+        stl_kind: str = "solid",
+        max_triangles: int = 200_000,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Import a STEP, IGES, Parasolid or STL file using pool."""
+        return await self._execute_with_pool(
+            "import_model",
+            lambda adapter: adapter.import_model(
+                file_path,
+                save_path,
+                into=into,
+                overwrite=overwrite,
+                stl_units=stl_units,
+                stl_kind=stl_kind,
+                max_triangles=max_triangles,
+            ),
+        )
+
     async def get_save_bodies(
         self, feature_name: str | None = None
     ) -> AdapterResult[dict[str, Any]]:

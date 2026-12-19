@@ -198,6 +198,7 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "get_file_properties": _UNCHECKED,
     "get_model_info": _STABLE,
     "get_selected_entities": _STABLE,
+    "import_model": _UNCHECKED,
     "list_configurations": _UNCHECKED,
     "list_features": _STABLE,
     "list_open_documents": _STABLE,

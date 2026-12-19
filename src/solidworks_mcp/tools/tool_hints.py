@@ -220,6 +220,8 @@ TOOL_HINTS: dict[str, ToolHints] = {
     "list_save_bodies": _reads("List Save Bodies"),
     "edit_save_bodies": _overwrites("Edit Save Bodies"),
     "resplit_bodies": _overwrites("Re-split Bodies into Their Files"),
+    # writes a new .SLDPRT, replacing one only with `overwrite`; each call adds
+    "import_model": _discards("Import STEP, IGES, Parasolid or STL"),
     # macro_recording
     "start_macro_recording": _adds("Start Macro Recording"),
     "stop_macro_recording": _discards("Stop Macro Recording"),

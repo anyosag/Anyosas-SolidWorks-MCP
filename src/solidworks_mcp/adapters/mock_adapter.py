@@ -5415,6 +5415,159 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             execution_time=self._delays["feature_operation"],
         )
 
+    def _mock_imported_bodies(self, plan: Any) -> dict[str, dict[str, Any]]:
+        """The bodies the mock makes of an imported file.
+
+        An STL's own mesh, read in its units: one solid or surface body with
+        the mesh's box (and, for a solid, its volume), none for a graphics
+        body. Any other file holds ``inserted_part_bodies_mm[<file stem>]``,
+        a 10 mm cube when unset, as ``insert_part`` gives for the same name.
+        """
+        from ..utils.stl_mesh import read_triangles
+
+        if plan.format == "STL":
+            if plan.stl_kind == "graphics":
+                return {}
+            corners = [
+                c for t in read_triangles(plan.source, plan.stl_units) for c in t
+            ]
+            box = [min(corners[k::3]) for k in range(3)]
+            box += [max(corners[k::3]) for k in range(3)]
+            volume = plan.source_check.get("volume_mm3")
+            body = self._mock_body(box, volume if plan.stl_kind == "solid" else 0.0)
+            body["kind"] = plan.stl_kind
+            return {"Imported1": body}
+        stem = os.path.splitext(os.path.basename(plan.target))[0]
+        given = self.inserted_part_bodies_mm.get(stem) or {
+            "Imported1": [0.0, 0.0, 0.0, 10.0, 10.0, 10.0]
+        }
+        return {name: self._mock_body(list(box)) for name, box in given.items()}
+
+    async def import_model(
+        self,
+        file_path: str,
+        save_path: str | None = None,
+        *,
+        into: str | None = None,
+        overwrite: bool = False,
+        stl_units: str = "mm",
+        stl_kind: str = "solid",
+        max_triangles: int = 200_000,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock importing a file: the real adapter's checks, then a small part file.
+
+        The file is checked as the real adapter checks it (``plan_import``)
+        and a placeholder ``.SLDPRT`` is written at the target, so
+        ``insert_part`` and ``insert_component`` find it. The bodies are
+        :meth:`_mock_imported_bodies`'. With ``into`` None the new part is
+        open and active (its bodies are ``list_bodies``'); with ``part`` or
+        ``assembly`` that document must be active, and stays so.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks import importing
+
+        if into not in importing.INTO:
+            return self._mock_invalid(f"into must be part or assembly, not {into!r}.")
+        if not self._connected:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="Not connected to SolidWorks"
+            )
+        try:
+            plan = importing.plan_import(
+                file_path,
+                save_path,
+                overwrite=overwrite,
+                stl_units=stl_units,
+                stl_kind=stl_kind,
+                max_triangles=max_triangles,
+            )
+        except (LookupError, ValueError) as exc:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
+        if into is not None:
+            model = self._current_model
+            if model is None:
+                return AdapterResult(
+                    status=AdapterResultStatus.ERROR,
+                    error="No active document to import into",
+                )
+            wanted = {"part": "Part", "assembly": "Assembly"}.get(into)
+            if model.type != wanted:
+                kind = {"Assembly": "an assembly"}.get(
+                    model.type, f"a {model.type.lower()}"
+                )
+                return self._mock_invalid(importing.wrong_document(into, kind))
+        held = next(
+            (
+                m
+                for m in self._models.values()
+                if os.path.normcase(os.path.abspath(m.path))
+                == os.path.normcase(plan.target)
+            ),
+            None,
+        )
+        if held is not None:
+            return self._mock_invalid(importing.target_open(plan.target, held.name))
+        await asyncio.sleep(self._delays["model_operation"])
+        self._operation_count += 1
+        bodies = self._mock_imported_bodies(plan)
+        os.makedirs(os.path.dirname(plan.target), exist_ok=True)
+        with open(plan.target, "wb") as handle:
+            handle.write(b"mock part imported from " + plan.source.encode("utf-8"))
+        stem = os.path.splitext(os.path.basename(plan.target))[0]
+        self.inserted_part_bodies_mm.setdefault(
+            stem, {name: body["box"] for name, body in bodies.items()}
+        )
+        rows = []
+        for name, body in bodies.items():
+            facts = self._mock_facts(name, body)
+            kind = body.get("kind", "solid")
+            row = {"name": name, "kind": kind}
+            if kind == "solid":
+                row["volume_mm3"] = facts["volume_mm3"]
+            else:
+                row["area_mm2"] = facts["surface_area_mm2"]
+            row.update({k: facts[k] for k in ("box_mm", "size_mm", "face_count")})
+            rows.append(row)
+        title = os.path.basename(plan.target)
+        if into is None:
+            model = SolidWorksModel(
+                path=plan.target,
+                name=os.path.splitext(title)[0] if self.hide_extensions else title,
+                type="Part",
+                is_active=True,
+                configuration="Default",
+                properties={"imported_from": plan.source},
+            )
+            self._models[plan.target] = model
+            self._current_model = model
+            self._part_bodies[plan.target] = {
+                name: body
+                for name, body in bodies.items()
+                if body.get("kind") != "surface"
+            }
+        feature = "Imported1" if bodies else "Graphics1"
+        data: dict[str, Any] = {
+            "source": plan.source_facts(),
+            "file_path": plan.target,
+            "replaced": plan.replaces,
+            "document": None if into is not None else self._current_model.name,
+            **importing.body_summary(rows),
+            "features": [{"name": feature, "type": "BaseBody"}],
+            "settings": [label for *_rest, label in importing.preference_changes(plan)],
+            "settings_restored": True,
+        }
+        if plan.format == "STL":
+            data["stl"] = plan.stl_facts()
+        if into is not None:
+            data["closed_documents"] = [title]
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data=data,
+            execution_time=self._delays["model_operation"],
+        )
+
     async def combine_bodies(
         self, operation: str, main: str, tools: list[str]
     ) -> AdapterResult[dict[str, Any]]:

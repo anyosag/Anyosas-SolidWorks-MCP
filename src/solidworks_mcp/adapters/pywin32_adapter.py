@@ -54,6 +54,7 @@ from .solidworks.equations import SolidWorksEquationsMixin
 from .solidworks.features import _null_callout, _select_feature_by_name
 from .solidworks.file_ledger import FileLedger, ledger_path
 from .solidworks.holes import SolidWorksHolesMixin
+from .solidworks.importing import SolidWorksImportMixin
 from .solidworks.io import activate_doc, model_size_mm
 from .solidworks.loaded_documents import SolidWorksLoadedDocumentsMixin
 from .solidworks.reference_geometry import SolidWorksReferenceGeometryMixin
@@ -195,6 +196,8 @@ _DOCUMENT_OPERATIONS = frozenset(
         "create_part",
         "create_technical_drawing",
         "edit_save_bodies",
+        "import_for_insert",
+        "import_model",
         "insert_part",
         "open_model",
         "pack_and_go_assembly",
@@ -337,6 +340,8 @@ _DOCUMENT_CHOOSING_OPERATIONS = frozenset(
         "create_part",
         "create_technical_drawing",
         "get_application_info",
+        # Opens a new document; into the active one is "import_for_insert".
+        "import_model",
         "list_loaded_documents",
         "list_open_documents",
         # Work on files on disk, not on the active document.
@@ -2523,6 +2528,7 @@ class PyWin32Adapter(
     SolidWorksSketchMixin,
     SolidWorksFeaturesMixin,
     SolidWorksSaveBodiesMixin,
+    SolidWorksImportMixin,
     SolidWorksLoadedDocumentsMixin,
     SolidWorksReferenceGeometryMixin,
     SolidWorksIOMixin,

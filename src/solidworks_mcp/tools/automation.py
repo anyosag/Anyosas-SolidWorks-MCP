@@ -326,6 +326,7 @@ _ENDS_REPEATED_SAVES = frozenset(
         "create_technical_drawing",
         "edit_save_bodies",
         "export_assembly_parts_stl",
+        "import_model",
         "insert_component",
         "insert_part",
         "resplit_bodies",

@@ -2198,6 +2198,31 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             },
         )
 
+    async def import_model(
+        self,
+        file_path: str,
+        save_path: str | None = None,
+        *,
+        into: str | None = None,
+        overwrite: bool = False,
+        stl_units: str = "mm",
+        stl_kind: str = "solid",
+        max_triangles: int = 200_000,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Import a STEP, IGES, Parasolid or STL file through circuit breaker."""
+        options = {
+            "into": into,
+            "overwrite": overwrite,
+            "stl_units": stl_units,
+            "stl_kind": stl_kind,
+            "max_triangles": max_triangles,
+        }
+        return await self._execute_with_circuit_breaker(
+            "import_model",
+            lambda: self.adapter.import_model(file_path, save_path, **options),
+            input_dict={"file_path": file_path, "save_path": save_path, **options},
+        )
+
     async def get_save_bodies(
         self, feature_name: str | None = None
     ) -> AdapterResult[dict[str, Any]]:
