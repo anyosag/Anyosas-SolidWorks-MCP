@@ -63,6 +63,17 @@ async def test_an_angle_is_set_in_all_configurations() -> None:
     assert result.data["units"] == "deg"
 
 
+async def test_the_live_probe_sequence_sets_all_after_one() -> None:
+    """The live probe's part check: 6 mm in Pressed, then 8 mm in all."""
+    adapter, model = _pump()
+    await adapter.set_dimension("D1@Distance1", 6.0, ["Pressed"])
+
+    result = await adapter.set_dimension("D1@Distance1", 8.0, "all")
+
+    assert result.is_success, result.error
+    assert result.data["by_configuration"] == {"Rest": 8.0, "Pressed": 8.0}
+
+
 async def test_an_unread_value_keeps_the_value_given() -> None:
     adapter, model = _pump()
     dimension = model.dimensions["D1@Distance1"]

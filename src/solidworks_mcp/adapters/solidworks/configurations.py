@@ -25,8 +25,10 @@ old behaviour.
 * a dimension: ``IDimension.SetSystemValue3(value, which, names)`` with
   ``swSetValueInConfiguration_e`` (1 this, 2 all, 3 the named), read back in
   each configuration with ``GetSystemValue3(3, names)``, or
-  ``GetSystemValue2(name)`` one at a time when that can't be read. A distance
-  or angle mate's value is its dimension (``D1@Distance1``).
+  ``GetSystemValue2(name)`` one at a time when that can't be read. Option 2
+  left a configuration holding its own value as it was (live, 2026-12-19),
+  so a configuration still at its old value is written again by name. A
+  distance or angle mate's value is its dimension (``D1@Distance1``).
 * a feature or mate: ``IFeature.SetSuppression2(swFeatureSuppressionAction_e,
   swInConfigurationOpts_e, names)``, read back with ``IsSuppressed2(3, names)``.
 * a component: ``IComponent2.SetSuppression2`` has no configuration option
@@ -296,13 +298,50 @@ def read_dimension(
     return dimension_values(adapter, dimension, reached)
 
 
+def _write_dimension(
+    adapter: Any,
+    dimension: Any,
+    name: str,
+    target: float,
+    which: int,
+    named: list[str] | None,
+) -> None:
+    """One ``SetSystemValue3`` call; its exception or fault status raised."""
+    status, error = adapter._attempt_with_error(
+        lambda: dimension.SetSystemValue3(
+            target, which, names_array(named) if named else None
+        )
+    )
+    if error is not None:
+        raise RuntimeError(f"SolidWorks refused to set dimension {name!r}: {error}")
+    counted = isinstance(status, int) and not isinstance(status, bool)
+    fault = SET_VALUE_FAULTS.get(cast("int", status)) if counted else None
+    if fault:
+        raise ValueError(f"Dimension {name!r} wasn't set: {fault}.")
+
+
+def _kept(values: dict[str, float | None], target: float) -> list[str]:
+    """The configurations whose value read back isn't ``target``."""
+    return [
+        config
+        for config, value in values.items()
+        if value is not None
+        and not math.isclose(value, target, rel_tol=1e-9, abs_tol=1e-12)
+    ]
+
+
 def set_dimension(
     adapter: Any, model: Any, dimension: Any, name: str, target: float, scope: Scope
 ) -> dict[str, float | None]:
     """Set a dimension to ``target`` (system units) in the configurations ``scope`` reaches.
 
     ``SetSystemValue3`` writes it; the model is rebuilt (``EditRebuild3``)
-    and the value read back in each configuration reached.
+    and the value read back in each configuration reached. A configuration
+    still at its old value is then written again by its name alone (option
+    3, one name: the call that set an inactive configuration live), and read
+    back once more. Live on SOLIDWORKS 2026 (2026-12-19), option 2 ("all")
+    set the active configuration but left one that held its own value (set
+    there by name before) as it was.
 
     Args:
         adapter: A connected adapter.
@@ -319,37 +358,35 @@ def set_dimension(
     Raises:
         LookupError: A configuration the model doesn't have.
         ValueError: SolidWorks' status says why it didn't set it.
-        RuntimeError: SolidWorks refused the call, or kept the old value.
+        RuntimeError: SolidWorks refused the call, or kept the old value even
+            when asked by name.
     """
     reached = resolve(scope, names_of(adapter, model), active_of(adapter, model))
     which, named = option(scope, reached)
     _flag(adapter, dimension, "SetSystemValue3")
-    status, error = adapter._attempt_with_error(
-        lambda: dimension.SetSystemValue3(
-            target, which, names_array(named) if named else None
-        )
-    )
-    if error is not None:
-        raise RuntimeError(f"SolidWorks refused to set dimension {name!r}: {error}")
-    counted = isinstance(status, int) and not isinstance(status, bool)
-    fault = SET_VALUE_FAULTS.get(cast("int", status)) if counted else None
-    if fault:
-        raise ValueError(f"Dimension {name!r} wasn't set: {fault}.")
+    _write_dimension(adapter, dimension, name, target, which, named)
     _attempt(adapter, lambda: model.EditRebuild3())
     after = dimension_values(adapter, dimension, reached)
-    kept = [
-        config
-        for config, value in after.items()
-        if value is not None
-        and not math.isclose(value, target, rel_tol=1e-9, abs_tol=1e-12)
-    ]
+    kept = _kept(after, target)
     if kept:
+        for config in kept:
+            _write_dimension(adapter, dimension, name, target, IN_NAMED, [config])
+        _attempt(adapter, lambda: model.EditRebuild3())
+        after = dimension_values(adapter, dimension, reached)
+        kept = _kept(after, target)
+    if not kept:
+        return after
+    took = [c for c, v in after.items() if v is not None and c not in kept]
+    if took:
         raise RuntimeError(
-            f"SolidWorks kept dimension {name!r} as it was in {', '.join(kept)}: "
-            "it may be a driven (reference) dimension, or set by an equation or "
-            "a design table."
+            f"SolidWorks set dimension {name!r} in {', '.join(took)} but kept it "
+            f"as it was in {', '.join(kept)}, also when set there by name."
         )
-    return after
+    raise RuntimeError(
+        f"SolidWorks kept dimension {name!r} as it was in {', '.join(kept)}: "
+        "it may be a driven (reference) dimension, or set by an equation or "
+        "a design table."
+    )
 
 
 # ---- suppression -------------------------------------------------------------

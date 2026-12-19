@@ -37,7 +37,12 @@ class Config:
 
 
 class Dimension:
-    """An ``IDimension`` holding a system value per configuration."""
+    """An ``IDimension`` holding a system value per configuration.
+
+    As measured live (2026-12-19): a value set in one configuration of
+    several (option 1 or 3) is that configuration's own, and option 2 ("all")
+    leaves configurations with their own value as they were.
+    """
 
     def __init__(self, model: FakeModel, value: float, kind: int = 0) -> None:
         self.model = model
@@ -46,6 +51,10 @@ class Dimension:
         self.status: Any = 0
         self.keeps = False
         self.reads3 = True
+        #: Configurations holding their own value.
+        self.own: set[str] = set()
+        #: Configurations SolidWorks won't change at all.
+        self.stuck: set[str] = set()
         self.calls: list[tuple[Any, ...]] = []
 
     def GetType(self) -> int:  # noqa: N802 - COM name
@@ -65,11 +74,14 @@ class Dimension:
             raise self.status
         if self.keeps:
             return self.status
-        targets = {1: [self.model.active], 2: list(self.model.names)}.get(
-            which, list(names or [])
-        )
+        every = [name for name in self.model.names if name not in self.own]
+        targets = {1: [self.model.active], 2: every}.get(which, list(names or []))
         for name in targets:
+            if name in self.stuck:
+                continue
             self.values[name] = value
+            if which != 2 and len(self.model.names) > 1:
+                self.own.add(name)
         return self.status
 
     def GetSystemValue3(self, which: int, names: Any) -> Any:  # noqa: N802

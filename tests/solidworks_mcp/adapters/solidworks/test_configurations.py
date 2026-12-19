@@ -203,6 +203,46 @@ def test_a_dimension_is_set_where_the_scope_says(
     assert model.rebuilds == 1
 
 
+def test_all_reaches_a_configuration_holding_its_own_value() -> None:
+    """Live (2026-12-19): 6 mm set in Pressed by name, then 8 mm in "all" with
+    option 2 left Pressed at 6; Pressed is now written again by name."""
+    model = _model("Rest", "Pressed")
+    dimension = model.add_dimension("D1@Boss-Extrude1", 0.010)
+    adapter = FakeAdapter(model)
+    configs.set_dimension(
+        adapter, model, dimension, "D1@Boss-Extrude1", 0.006, ["Pressed"]
+    )
+
+    after = configs.set_dimension(
+        adapter, model, dimension, "D1@Boss-Extrude1", 0.008, "all"
+    )
+
+    assert after == {"Rest": 0.008, "Pressed": 0.008}
+    assert dimension.calls == [
+        ("SetSystemValue3", 0.006, 3, ["Pressed"]),
+        ("SetSystemValue3", 0.008, 2, None),
+        ("SetSystemValue3", 0.008, 3, ["Pressed"]),
+    ]
+    assert model.rebuilds == 3
+
+
+def test_a_value_kept_in_some_configurations_names_them_without_blame() -> None:
+    model = _model("Rest", "Pressed")
+    dimension = model.add_dimension("D1@Boss-Extrude1", 0.010)
+    dimension.stuck = {"Pressed"}
+
+    with pytest.raises(RuntimeError) as raised:
+        configs.set_dimension(
+            FakeAdapter(model), model, dimension, "D1@Boss-Extrude1", 0.008, "all"
+        )
+
+    assert str(raised.value) == (
+        "SolidWorks set dimension 'D1@Boss-Extrude1' in Rest but kept it as it "
+        "was in Pressed, also when set there by name."
+    )
+    assert dimension.calls[-1] == ("SetSystemValue3", 0.008, 3, ["Pressed"])
+
+
 def test_solidworks_status_says_why_a_dimension_wasnt_set() -> None:
     model = _model("Rest")
     dimension = model.add_dimension("D1@Sketch1", 0.01)
