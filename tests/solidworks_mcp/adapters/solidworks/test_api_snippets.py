@@ -271,6 +271,9 @@ def test_the_host_attaches_by_process_id_when_it_has_one() -> None:
     assert 'Marshal.GetActiveObject("SldWorks.Application")' in host
     assert "app = Attach(solidworksPid);" in host
     assert "bool compileOnly, int solidworksPid)" in host
+    # A session with no entry of its own: the shared entry, if it is that one.
+    assert '"GetProcessID", BindingFlags.InvokeMethod' in host
+    assert "ProcessOf(shared) == solidworksPid" in host
 
 
 def test_killing_a_tree_uses_taskkill(monkeypatch: pytest.MonkeyPatch) -> None:

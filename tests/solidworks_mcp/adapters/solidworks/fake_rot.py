@@ -13,6 +13,8 @@ from typing import Any
 IID_DISPATCH = "{00020400-0000-0000-C000-000000000046}"
 #: What ``MK_E_UNAVAILABLE`` looks like here: an entry that went away.
 UNAVAILABLE = -2147221021
+#: The shared ``SldWorks.Application`` entry's name (``GetActiveObject``'s).
+SHARED_NAME = "!{666AAEE2-7A21-40FC-B768-2078840A88C3}"
 
 
 class FakeMoniker:
@@ -82,6 +84,17 @@ class FakeCom:
         self.entries.append(moniker)
         self.objects[moniker] = app
         return moniker
+
+    def register_shared(self, app: Any) -> FakeMoniker:
+        """A SolidWorks takes the shared ``SldWorks.Application`` entry."""
+        moniker = FakeMoniker(SHARED_NAME)
+        self.entries.append(moniker)
+        self.objects[moniker] = app
+        return moniker
+
+    def revoke_shared(self) -> None:
+        """The shared entry goes (its SolidWorks exits)."""
+        self.entries = [m for m in self.entries if m.name != SHARED_NAME]
 
     def add(self, name: str, error: Exception | None = None) -> FakeMoniker:
         """Another program's entry."""

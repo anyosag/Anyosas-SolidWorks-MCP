@@ -336,9 +336,16 @@ updated 2026-04-24.
   SolidWorks where you can.
 - **Each client its own SolidWorks:** start a second SolidWorks and set
   `SOLIDWORKS_MCP_SOLIDWORKS_PID` in the server's `env`
-  (`adapters/solidworks/instances.py`). Every SolidWorks registers itself in
-  the running object table as `SolidWorks_PID_<pid>`; `GetActiveObject`
-  finds only one of them, so unset, every server binds the same SolidWorks.
+  (`adapters/solidworks/instances.py`). Unset, every server binds what
+  `GetActiveObject` finds: the shared `SldWorks.Application` entry of the
+  running object table, which one SolidWorks holds at a time. With the
+  setting, the server binds a SolidWorks through its own entry
+  (`SolidWorks_PID_<pid>`), or through the shared one after asking it
+  `GetProcessID` (one read-only call). Not every SolidWorks has an entry of
+  its own: a second one started beside a first had none, and one started
+  from the 3DEXPERIENCE launcher had only the shared one (COM pitfall #66).
+  So two agents get two SolidWorks only when one of them has its own entry;
+  the error names a SolidWorks the server can't reach.
   - `auto`: a running SolidWorks no other live server is bound to; of
     several free ones, the one started last (the one just started for this
     agent, or again after a crash; the oldest is usually the SolidWorks the

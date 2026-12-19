@@ -19,14 +19,24 @@ under [What this plan settles](#what-this-plan-settles). Not run yet.
   Call the one started first **A** and the new one **B**. If B won't start,
   or A or B shows a license message, stop: this edition's license allows one
   session, and the feature can't help here.
-- Read-only check that both registered (reads the ROT's names, binds
-  nothing), from this branch's worktree:
+- Record how each was started, and which ROT entries each has (COM pitfall
+  #66). Both commands only read: the second reads the ROT's names and binds
+  nothing. Run the second from this branch's worktree:
 
   ```powershell
-  $env:PYTHONPATH = "$PWD\src"; & "C:\Users\gonza\Documents\Claude Sandbox\SolidworksMCP-python\.venv\Scripts\python.exe" -c "import pythoncom; from solidworks_mcp.adapters.solidworks.instances import SolidWorksProcesses; from solidworks_mcp.adapters.solidworks.sessions import SessionRegister, session_directory; print(sorted(SolidWorksProcesses(pythoncom, SessionRegister(session_directory())).running()))"
+  Get-CimInstance Win32_Process -Filter "Name='SLDWORKS.exe'" | Select-Object ProcessId, ParentProcessId, CreationDate, CommandLine
   ```
 
-  Expect `[<A>, <B>]`. If either is missing, stop and record what it shows.
+  ```powershell
+  $env:PYTHONPATH = "$PWD\src"; & "C:\Users\gonza\Documents\Claude Sandbox\SolidworksMCP-python\.venv\Scripts\python.exe" -c "import pythoncom; from solidworks_mcp.adapters.solidworks.instances import SolidWorksProcesses, listed_solidworks; from solidworks_mcp.adapters.solidworks.sessions import SessionRegister, session_directory; named, shared = SolidWorksProcesses(pythoncom, SessionRegister(session_directory())).entries(); print('SLDWORKS.exe', sorted(listed_solidworks() or [])); print('own entries', sorted(named)); print('shared entries', len(shared))"
+  ```
+
+  The shared entry belongs to one of them (the server asks it which). What
+  follows depends on the own entries:
+  - both A and B have one, or one of them does: run the whole plan;
+  - neither does: only the one holding the shared entry can be reached. Run
+    step 10 alone, which checks the error names the other, and stop.
+    Record both outputs for pitfall #66.
 
 ## Servers under test
 
@@ -103,17 +113,37 @@ Get-ChildItem "$env:LOCALAPPDATA\solidworks_mcp\sessions\*.json" | ForEach-Objec
    isn't running, start it, call `get_model_info`. Expect
    `solidworks_unavailable` naming the setting and listing the SolidWorks
    running now (A).
+10. **One out of reach is named.** When one of the two has no entry of its
+    own and the other holds the shared entry, set T2's process id to the one
+    out of reach, start it and call `get_model_info`. Expect
+    `solidworks_unavailable` at once, saying that SolidWorks runs but can't
+    be reached and which one holds the shared entry.
 
 Clean up: close every scratch part without saving (`close_model` with
 `save: false`, in the session that made it), end T1 to T3, and remove the
 test entries.
 
+## With one SolidWorks only (attach-only)
+
+These need no second SolidWorks and create nothing; each server connects,
+reads and is ended. Run the census command above first, then a test entry
+(as in [Servers under test](#servers-under-test)) set to:
+
+1. the SolidWorks' own process id, then `get_model_info`: works, also when
+   it has no entry of its own (it is reached through the shared entry, which
+   says it is that process);
+2. `auto`, then `get_model_info`: works the same, and the server's session
+   file names that process;
+3. a process that runs but isn't SolidWorks (Explorer's), then one that
+   isn't running: each fails at once with `solidworks_unavailable` saying
+   which.
+
 ## What this plan settles
 
-- That SolidWorks registers `SolidWorks_PID_<pid>` for every session on this
-  edition, and that `GetObject` on that entry gives a working
-  `ISldWorks` (only `SolidWorks_PID_43888` was seen, with one SolidWorks
-  running, on 2026-12-15).
+- How SolidWorks registers on this install: which sessions get an entry of
+  their own (`SolidWorks_PID_<pid>`), by how they were started (pitfall #66),
+  and that binding either entry gives a working `ISldWorks` whose
+  `GetProcessID` is that session's.
 - That two sessions can run at once under one 3DEXPERIENCE license.
 - That two SolidWorks building at once don't slow each other much (16
   threads and 32 GB here; SolidWorks rebuilds are mostly single-threaded).

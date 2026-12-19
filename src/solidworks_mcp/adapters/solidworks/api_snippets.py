@@ -16,9 +16,10 @@ starting one), calls it and writes the result as JSON. The snippet runs in
 that process, not the server's, so the server's COM apartment rule (every
 COM call on the connect thread) is untouched. A server bound to one
 SolidWorks by ``SOLIDWORKS_MCP_SOLIDWORKS_PID`` has the host attach to that
-one, through its ``SolidWorks_PID_<pid>`` entry in the running object table,
-not to whichever ``GetActiveObject`` finds: with two SolidWorks running, that
-could be another agent's (``instances.py``).
+one, not to whichever ``GetActiveObject`` finds (with two SolidWorks running,
+that could be another agent's): through its ``SolidWorks_PID_<pid>`` entry in
+the running object table, or through the shared ``SldWorks.Application``
+entry when its ``GetProcessID`` says it is that one (``instances.py``).
 
 It runs arbitrary code on the user's live session, so the tool is off unless
 ``SOLIDWORKS_MCP_ALLOW_API_SNIPPETS=1``. Each run has a time limit (the
@@ -277,11 +278,36 @@ namespace SolidWorksMcpSnippets
         private static extern int CreateBindCtx(int reserved,
             out System.Runtime.InteropServices.ComTypes.IBindCtx context);
 
-        // The SolidWorks registered as SolidWorks_PID_<pid> in the running
-        // object table: the one the server drives, when several run.
+        // The SolidWorks the server drives, when several run: its own entry
+        // in the running object table (SolidWorks_PID_<pid>), else the shared
+        // SldWorks.Application entry when that one is it. Not every session
+        // has an entry of its own (COM pitfall #66).
         public static object Attach(int solidworksPid)
         {
             if (solidworksPid <= 0) return Marshal.GetActiveObject("SldWorks.Application");
+            object own = AttachOwn(solidworksPid);
+            if (own != null) return own;
+            object shared = null;
+            try { shared = Marshal.GetActiveObject("SldWorks.Application"); }
+            catch (Exception) { }
+            if (shared != null && ProcessOf(shared) == solidworksPid) return shared;
+            throw new COMException("SolidWorks process " + solidworksPid.ToString(CultureInfo.InvariantCulture)
+                + " is not running, or has no entry in the running object table.", unchecked((int)0x800401E3));
+        }
+
+        private static int ProcessOf(object app)
+        {
+            try
+            {
+                object id = app.GetType().InvokeMember("GetProcessID", BindingFlags.InvokeMethod,
+                    null, app, null, CultureInfo.InvariantCulture);
+                return Convert.ToInt32(id, CultureInfo.InvariantCulture);
+            }
+            catch (Exception) { return 0; }
+        }
+
+        private static object AttachOwn(int solidworksPid)
+        {
             string wanted = "SolidWorks_PID_" + solidworksPid.ToString(CultureInfo.InvariantCulture);
             System.Runtime.InteropServices.ComTypes.IRunningObjectTable table;
             System.Runtime.InteropServices.ComTypes.IBindCtx context;
@@ -303,8 +329,7 @@ namespace SolidWorksMcpSnippets
                     return app;
                 }
             }
-            throw new COMException("SolidWorks process " + solidworksPid.ToString(CultureInfo.InvariantCulture)
-                + " is not running.", unchecked((int)0x800401E3));
+            return null;
         }
 
         public static int Execute(string sourcePath, string resultPath, string referenceList, bool compileOnly, int solidworksPid)

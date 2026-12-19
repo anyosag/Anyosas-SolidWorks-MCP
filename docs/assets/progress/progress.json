@@ -1455,11 +1455,11 @@
  "com": {
   "type_library": "83A33D31-27C5-11CE-BFD4-00400513BB57x0x34x0",
   "core": {
-   "covered": 298,
+   "covered": 299,
    "total": 2838
   },
   "api": {
-   "covered": 384,
+   "covered": 385,
    "total": 5985
   },
   "interfaces": [
@@ -1481,6 +1481,7 @@
      "GetMathUtility",
      "GetModeler",
      "GetOpenDocumentByName",
+     "GetProcessID",
      "GetUserPreferenceDoubleValue",
      "GetUserPreferenceIntegerValue",
      "GetUserPreferenceStringValue",

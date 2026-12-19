@@ -217,9 +217,8 @@ switches the active document, the other's next call fails with
 `active_document_changed`, and they never run at the same time.
 
 Each SolidWorks is its own process, so a second SolidWorks runs on other CPU
-cores. Every running SolidWorks also registers itself by its process id
-(`SolidWorks_PID_<pid>`), and `SOLIDWORKS_MCP_SOLIDWORKS_PID` in the server's
-`env` tells the server which one to drive:
+cores. `SOLIDWORKS_MCP_SOLIDWORKS_PID` in the server's `env` tells the server
+which one to drive:
 
 | Value | The server drives |
 |---|---|
@@ -235,6 +234,17 @@ into another agent's SolidWorks.
 
 Whether your SolidWorks license lets two copies run at once depends on your
 edition; check that before relying on this.
+
+The server can only drive a SolidWorks that Windows lists for automation.
+Each SolidWorks may list itself by its process id; one of them at a time
+also holds the general `SldWorks.Application` listing. Not every SolidWorks
+lists itself by process id: one started from the 3DEXPERIENCE launcher had
+only the general listing, and a second one started beside a first had none
+until the first closed. A SolidWorks with neither can't be driven, and the
+error says which process that is. So two agents get two SolidWorks only when
+at least one of them is listed by its process id. The details, and what
+could change that, are in COM pitfall #66
+(`docs/agents/com-api-pitfalls.md`).
 
 ### One entry for every session (recommended)
 

@@ -56,6 +56,7 @@ from .solidworks.holes import SolidWorksHolesMixin
 from .solidworks.instances import (
     AUTO,
     PINNED,
+    Census,
     InstanceChoice,
     InstanceUnavailable,
     SolidWorksProcesses,
@@ -838,19 +839,29 @@ class _ComSessionCoordinator:
             raise SolidWorksMCPError(str(last_error))
         raise SolidWorksMCPError("SolidWorks COM application instance is None")
 
-    def bind_process(self, pid: int) -> Any:
-        """Bind SolidWorks ``pid`` through its ROT entry (late-bound, like ``swApp``).
+    def bind_process(
+        self,
+        pid: int,
+        processes: SolidWorksProcesses | None = None,
+        census: Census | None = None,
+    ) -> Any:
+        """Bind SolidWorks ``pid`` through the ROT (late-bound, like ``swApp``).
+
+        Its own entry, or the shared one when that SolidWorks holds it
+        (``SolidWorksProcesses.find``).
 
         Args:
             pid: Its process id.
+            processes: The ROT access to use (the adapter's when omitted).
+            census: What was found already (taken now when omitted).
 
         Returns:
-            Any: The application object, or ``None`` when it isn't registered
-            or binding failed.
+            Any: The application object, or ``None`` when it can't be
+            reached or binding failed.
         """
         adapter = self._adapter
-        processes = adapter._solidworks_processes()
-        raw = adapter._attempt(lambda: processes.bind(pid))
+        processes = processes or adapter._solidworks_processes()
+        raw = adapter._attempt(lambda: processes.find(pid, census))
         return (
             adapter._attempt(lambda: _dynamic_dispatch(raw))
             if raw is not None
@@ -867,21 +878,27 @@ class _ComSessionCoordinator:
         """Bind SolidWorks process ``pid`` (``SOLIDWORKS_MCP_SOLIDWORKS_PID=<pid>``).
 
         A process still starting gets up to 8 tries a second apart to
-        register; one that isn't running fails at once. Never starts one.
+        register. One that isn't running fails at once, and so does one that
+        has no entry of its own while another SolidWorks holds the shared
+        entry: that won't change until the other closes. Never starts one.
 
         Raises:
-            InstanceUnavailable: It isn't running, or never registered.
+            InstanceUnavailable: It isn't running, isn't SolidWorks, or can't
+                be reached.
         """
-        processes = self._adapter._solidworks_processes()
+        adapter = self._adapter
+        processes = adapter._solidworks_processes()
+        census = Census(None, {}, [])
         for _ in range(8):
-            app = self.bind_process(pid)
+            census = adapter._attempt(lambda: processes.census(target=pid)) or census
+            app = self.bind_process(pid, processes, census)
             if app is not None:
                 return self._bound(app, pid)
-            if not processes.alive(pid):
+            held_elsewhere = census.holder not in (0, pid)
+            if held_elsewhere or not processes.alive(pid):
                 break
             await asyncio.sleep(1.0)
-        running = self._adapter._attempt(processes.running, default={}) or {}
-        raise InstanceUnavailable(pinned_message(pid, running, processes.alive(pid)))
+        raise InstanceUnavailable(pinned_message(pid, census, processes.alive(pid)))
 
     def acquire_free(self) -> Any:
         """Bind a running SolidWorks no other MCP server is bound to (``auto``).
@@ -894,8 +911,9 @@ class _ComSessionCoordinator:
             InstanceUnavailable: None is free, or the one picked went away.
         """
         adapter = self._adapter
-        pid = adapter._solidworks_processes().claim_free()
-        app = self.bind_process(pid)
+        processes = adapter._solidworks_processes()
+        pid = processes.claim_free()
+        app = self.bind_process(pid, processes)
         if app is None:
             adapter._sessions.forget()
             raise InstanceUnavailable(
@@ -2901,8 +2919,9 @@ class PyWin32Adapter(
         on the thread that will call ``connect`` (the event-loop thread): it
         initialises that thread's COM apartment, which ``connect`` then reuses.
         With ``SOLIDWORKS_MCP_SOLIDWORKS_PID`` it reads the running object
-        table instead and binds nothing: whether that process runs, or for
-        ``auto`` whether a SolidWorks no other server is bound to runs.
+        table's names and the process list instead, and binds nothing: whether
+        that process might be reached, or for ``auto`` whether a SolidWorks no
+        other server is bound to might be (connect finds out for sure).
 
         Returns:
             bool: True when ``SldWorks.Application`` (or the SolidWorks the
@@ -2918,9 +2937,9 @@ class PyWin32Adapter(
         if not choice.shared:
             processes = self._solidworks_processes()
             if choice.mode == PINNED:
-                running = self._attempt(processes.running, default={}) or {}
-                return choice.pid in running
-            return bool(self._attempt(processes.free, default=0))
+                census = self._attempt(lambda: processes.census(probe=False))
+                return census is not None and choice.pid in census.reachable
+            return bool(self._attempt(lambda: processes.free(probe=False), default=0))
         try:
             return win32com.client.GetActiveObject("SldWorks.Application") is not None
         except pywintypes.com_error:
@@ -2930,7 +2949,21 @@ class PyWin32Adapter(
         """The running SolidWorks, through the ROT (tests set ``_processes``)."""
         if self._processes is not None:
             return self._processes
-        return SolidWorksProcesses(pythoncom, self._sessions)
+        return SolidWorksProcesses(pythoncom, self._sessions, identify=self._process_of)
+
+    def _process_of(self, raw: Any) -> int:
+        """The process id of the SolidWorks behind a bound ROT entry.
+
+        ``ISldWorks.GetProcessID``: how the shared ``SldWorks.Application``
+        entry, whose name says nothing, is told apart (COM pitfall #66).
+
+        Args:
+            raw: The entry's object, as ``IDispatch``.
+
+        Returns:
+            int: Its process id.
+        """
+        return int(self._get_attr_or_call(_dynamic_dispatch(raw), "GetProcessID"))
 
     def _record_binding(self) -> None:
         """Write the SolidWorks this server is now bound to in its session file.

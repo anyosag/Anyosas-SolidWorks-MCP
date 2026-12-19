@@ -1,7 +1,9 @@
 """Binding the SolidWorks ``SOLIDWORKS_MCP_SOLIDWORKS_PID`` names, and staying on it.
 
-Two SolidWorks run: A (process 43888, started first) and B (51200). Each
-registers ``SolidWorks_PID_<pid>`` in the running object table; the table,
+Two SolidWorks run: A (process 43888, started first) and B (51200). Unless a
+test says otherwise each has an entry of its own, ``SolidWorks_PID_<pid>``,
+in the running object table; some tests start one with only the shared
+``SldWorks.Application`` entry, or with none (COM pitfall #66). The table,
 the windows and the processes are faked (``solidworks/fake_rot.py``,
 ``solidworks/fake_user32.py``), so no SolidWorks is bound or started.
 """
@@ -25,7 +27,7 @@ from solidworks_mcp.adapters.solidworks.window import SolidWorksWindow, keeper_f
 from solidworks_mcp.exceptions import SolidWorksMCPError
 from solidworks_mcp.tools.error_classifier import ErrorClassifier
 
-from .solidworks.fake_rot import FakeCom
+from .solidworks.fake_rot import SHARED_NAME, FakeCom
 from .solidworks.fake_user32 import FakeUser32
 
 A_PID, B_PID, C_PID = 43888, 51200, 60000
@@ -45,10 +47,11 @@ class _Frame:
 
 
 class _App:
-    """A ``SldWorks.Application``: its frame, revision and preference toggles."""
+    """A ``SldWorks.Application``: its process, frame, revision and toggles."""
 
-    def __init__(self, hwnd: int) -> None:
+    def __init__(self, hwnd: int, pid: int = 0) -> None:
         self.hwnd = hwnd
+        self.pid = pid
         self.revision: object = "34.4.1"
         self.toggles: list[tuple[int, bool]] = []
         self.Visible = True
@@ -58,6 +61,9 @@ class _App:
         if isinstance(self.revision, BaseException):
             raise self.revision
         return self.revision
+
+    def GetProcessID(self) -> int:  # noqa: N802 - COM name
+        return self.pid
 
     def Frame(self) -> _Frame:  # noqa: N802 - COM name
         return _Frame(self.hwnd)
@@ -75,23 +81,35 @@ class _Machine:
         self.user32.foreground = EDITOR
         self.rot = FakeCom()
         self.living: set[int] = set()
+        #: The SLDWORKS.exe processes among ``living``.
+        self.solidworks: set[int] = set()
         self.apps: dict[int, _App] = {}
         #: What GetActiveObject("SldWorks.Application") finds.
         self.active: _App | None = None
         self.active_calls = 0
 
-    def start(self, pid: int, frame: int) -> _App:
-        app = self.apps[pid] = _App(frame)
+    def start(
+        self, pid: int, frame: int, *, own_entry: bool = True, shared: bool = False
+    ) -> _App:
+        """A SolidWorks starts, with its own ROT entry, the shared one, both or none."""
+        app = self.apps[pid] = _App(frame, pid)
         self.user32.add(frame, pid, title="SOLIDWORKS")
-        self.rot.register(pid, app)
+        if own_entry:
+            self.rot.register(pid, app)
+        if shared:
+            self.rot.register_shared(app)
         self.living.add(pid)
+        self.solidworks.add(pid)
         return app
 
     def exit(self, pid: int) -> None:
         app = self.apps.pop(pid)
         self.user32.remove(app.hwnd)
         self.rot.revoke(pid)
+        if any(self.rot.objects.get(m) is app for m in self.rot.entries):
+            self.rot.revoke_shared()
         self.living.discard(pid)
+        self.solidworks.discard(pid)
         if self.active is app:
             self.active = None
 
@@ -171,6 +189,9 @@ def _server(
         adapter._sessions,
         alive=lambda p: p in machine.living,
         started=STARTED.get,
+        listed=lambda: set(machine.solidworks),
+        identify=adapter._process_of,  # the adapter's own: GetProcessID
+        shared_names=frozenset({SHARED_NAME}),
     )
     return adapter
 
@@ -282,12 +303,28 @@ async def test_a_process_that_never_registers_is_waited_for_then_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(ENV, str(C_PID))
-    machine.living.add(C_PID)  # running, not in the ROT
+    machine.living.add(C_PID)  # a SolidWorks starting: no ROT entry yet
+    machine.solidworks.add(C_PID)
 
-    with pytest.raises(SolidWorksMCPError, match="runs but isn't a SolidWorks"):
+    with pytest.raises(SolidWorksMCPError, match="it may still be starting"):
         await server.connect()
 
     assert sleeps == [1.0] * 8
+
+
+async def test_a_running_process_that_is_not_solidworks_is_refused_at_once(
+    server: PyWin32Adapter,
+    machine: _Machine,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(ENV, "4242")
+    machine.living.add(4242)  # the editor
+
+    with pytest.raises(SolidWorksMCPError, match="isn't SolidWorks"):
+        await server.connect()
+
+    assert machine.rot.bound == []
 
 
 async def test_a_process_that_registers_while_waited_for_is_bound(
@@ -298,6 +335,7 @@ async def test_a_process_that_registers_while_waited_for_is_bound(
 ) -> None:
     monkeypatch.setenv(ENV, str(C_PID))
     machine.living.add(C_PID)
+    machine.solidworks.add(C_PID)
 
     async def starting(seconds: float) -> None:
         sleeps.append(seconds)
@@ -617,3 +655,112 @@ def test_the_rot_is_read_through_pythoncom_by_default(
 
     assert processes._com is pywin32_adapter.pythoncom
     assert processes.register is server._sessions
+
+
+# ---- a SolidWorks without an entry of its own (COM pitfall #66) --------------
+
+
+def _only_the_shared_entry(machine: _Machine, *, second: bool = False) -> None:
+    """A runs with only the shared entry (started from the launcher, 2026-12-19).
+
+    With ``second``, B runs too with no entry at all: started beside A, it got
+    none while A ran (2026-12-15).
+    """
+    machine.exit(A_PID)
+    machine.exit(B_PID)
+    machine.start(A_PID, A_FRAME, own_entry=False, shared=True)
+    if second:
+        machine.start(B_PID, B_FRAME, own_entry=False)
+
+
+async def test_a_process_id_is_reached_through_the_shared_entry(
+    server: PyWin32Adapter,
+    machine: _Machine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _only_the_shared_entry(machine)
+    monkeypatch.setenv(ENV, str(A_PID))
+
+    await server.connect()
+
+    assert server.swApp is machine.apps[A_PID]
+    assert server._sw_process_id == A_PID
+    assert _recorded(tmp_path) == A_PID
+    assert machine.active_calls == 0
+
+
+async def test_one_the_shared_entry_does_not_lead_to_is_refused_at_once(
+    server: PyWin32Adapter,
+    machine: _Machine,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _only_the_shared_entry(machine, second=True)
+    monkeypatch.setenv(ENV, str(B_PID))
+
+    with pytest.raises(SolidWorksMCPError):
+        await server.connect()
+
+    problem = str(server.connection_problem())
+    assert "SolidWorks 51200 runs but can't be reached" in problem
+    assert "belongs to SolidWorks 43888" in problem
+    assert _unavailable(problem)
+    assert sleeps == []  # no point waiting while A holds the entry
+    assert machine.apps[A_PID].toggles == []  # A was only asked its process id
+
+
+async def test_auto_takes_what_it_can_reach_and_names_what_it_cannot(
+    machine: _Machine,
+    tmp_path: Path,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _only_the_shared_entry(machine, second=True)
+    monkeypatch.setenv(ENV, "auto")
+    first, second = _server(machine, tmp_path, 11), _server(machine, tmp_path, 22)
+
+    await first.connect()
+    with pytest.raises(SolidWorksMCPError):
+        await second.connect()
+
+    assert first.swApp is machine.apps[A_PID]  # B started last, but is out of reach
+    problem = str(second.connection_problem())
+    assert "SolidWorks 43888: MCP server 11" in problem
+    assert "SolidWorks 51200 runs but can't be reached" in problem
+    assert machine.apps[B_PID].toggles == []
+
+
+async def test_a_server_bound_through_the_shared_entry_stays_on_it(
+    server: PyWin32Adapter, machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _only_the_shared_entry(machine)
+    monkeypatch.setenv(ENV, "auto")
+    await server.connect()
+    # A new window, same process: found again through the shared entry.
+    machine.user32.remove(A_FRAME)
+    machine.user32.add(B_NEW_FRAME, A_PID, title="SOLIDWORKS")
+    machine.apps[A_PID].hwnd = B_NEW_FRAME
+    assert server._handle_com_operation("add_line", lambda: "line").data == "line"
+
+    machine.exit(A_PID)
+    machine.start(B_PID, B_FRAME, own_entry=False, shared=True)  # B takes the entry
+    result = server._handle_com_operation("add_line", _never_run)
+
+    assert "stays on SolidWorks process 43888" in str(result.error)
+    assert machine.apps[B_PID].toggles == []
+
+
+@pytest.mark.parametrize("setting", [str(B_PID), "auto"])
+def test_one_that_might_hold_the_shared_entry_counts_as_running(
+    server: PyWin32Adapter,
+    machine: _Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+) -> None:
+    """The background connect then finds out; nothing is bound to ask."""
+    _only_the_shared_entry(machine, second=True)
+    monkeypatch.setenv(ENV, setting)
+
+    assert server.is_application_running() is True
+    assert machine.rot.bound == []

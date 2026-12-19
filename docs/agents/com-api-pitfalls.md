@@ -1923,6 +1923,72 @@ reading back an activation or marking the active one in a list.
 
 ---
 
+## 66. A SolidWorks may have no entry of its own in the running object table
+
+**Symptom:** with `SOLIDWORKS_MCP_SOLIDWORKS_PID` set to a running
+SolidWorks' process id, or to `auto`, the server found no SolidWorks to bind.
+
+**What the running object table (ROT) held** (read with `EnumRunning` and
+`GetDisplayName`, attach-only):
+
+- 2026-12-15: SolidWorks 43888 had an entry of its own,
+  `SolidWorks_PID_43888`. SolidWorks 36532, started 4 s after it (parent
+  `svchost`), had no entry at all while 43888 ran, and got the shared entry
+  only after 43888 exited.
+- 2026-12-19: SolidWorks 19204, the only one running, started from the
+  3DEXPERIENCE launcher (parent `svchost`, a plain `sldworks.exe` command
+  line), had only the shared entry `!{666AAEE2-7A21-40FC-B768-2078840A88C3}`:
+  the CLSID of `SldWorks.Application`, which `GetActiveObject` looks up.
+- Why 43888 had an entry of its own and the others didn't is not known.
+
+**What the server does** (`adapters/solidworks/instances.py`):
+
+- lists the `SLDWORKS.exe` processes through Win32 (a toolhelp snapshot, no
+  COM);
+- binds a SolidWorks through its own entry when it has one;
+- otherwise binds the shared entry and asks `ISldWorks.GetProcessID` which
+  SolidWorks it is: one read-only call, which waits while that SolidWorks is
+  busy, made only when a listed SolidWorks has no entry of its own;
+- names in the error any SolidWorks it can't reach, and the one that holds
+  the shared entry. `run_api_snippet`'s host attaches the same way.
+
+**Limit:** the shared entry leads to one SolidWorks at a time. A second one
+with no entry of its own can't be reached through the ROT until the first
+closes, so two agents get two SolidWorks only when at least one of them has
+an entry of its own.
+
+**Other ways to reach a given SolidWorks** (written up, not built):
+
+1. **Find what makes SolidWorks register `SolidWorks_PID_<pid>`.** Record
+   each `SLDWORKS.exe`'s command line, parent and start time beside its ROT
+   entries, for sessions started from the launcher, the Start menu,
+   `sldworks.exe` itself, and COM (`-Embedding`). If one way always registers
+   it, the setup docs tell users to start the second SolidWorks that way.
+2. **An add-in that registers each session.** A SolidWorks add-in, loaded at
+   start, gets its session's `ISldWorks` in `ConnectToSW` and can register it
+   in the ROT under a name of its own (for example `SolidWorksMcp_PID_<pid>`),
+   which the server would read like `SolidWorks_PID_<pid>`. Add-ins are
+   SolidWorks' supported extension point. The cost: building a DLL,
+   registering it per user (`HKCU`), and the user enabling it.
+3. **A SolidWorks the server starts for itself.** `CoCreateInstance` with
+   `CLSCTX_LOCAL_SERVER` (pywin32 `DispatchEx`) returns a pointer to the
+   instance COM gives it, so no ROT entry is needed. Whether that is a new
+   process depends on how SolidWorks registers its class object: with
+   `REGCLS_MULTIPLEUSE`, COM hands back the running one. A COM-started
+   3DEXPERIENCE session must still sign in, and that edition won't relaunch
+   from `sldworks.exe` directly (#26). The server must not start SolidWorks
+   unless the user asks (CLAUDE.md), so this would be an opt-in setting (for
+   example `SOLIDWORKS_MCP_SOLIDWORKS_PID=start`) whose server also closes the
+   SolidWorks it started.
+4. **`AccessibleObjectFromWindow(hwnd, OBJID_NATIVEOM, ...)`**: how Office
+   hands out each window's object model. SolidWorks isn't known to answer it;
+   one attach-only check on its frame window would settle it.
+
+Found 2026-12-19 by an attach-only live check of branch
+`claude/gallant-hermann-e0b437`.
+
+---
+
 ## Adapter wiring traps — not COM, same silent-failure shape
 
 These are not SolidWorks issues, but they fail the same way: the code imports, the tests

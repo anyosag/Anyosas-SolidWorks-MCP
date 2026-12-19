@@ -18,7 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bind `SldWorks.Application`, one entry of the running object table, so all
   agents shared one SolidWorks and took turns (`active_document_changed`).
   `SOLIDWORKS_MCP_SOLIDWORKS_PID` in the server's environment picks the
-  instance through its `SolidWorks_PID_<pid>` entry: a process id binds
+  instance: through its own entry (`SolidWorks_PID_<pid>`), or through the
+  shared entry after asking it `GetProcessID`, since not every SolidWorks
+  has an entry of its own (COM pitfall #66; one that has neither is named in
+  the error as out of reach). A process id binds
   that SolidWorks only, and `auto` binds a running SolidWorks no other live
   server is bound to, the one started last when several are free: the one
   just started for the agent, not the one the user has had open all along.
