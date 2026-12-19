@@ -125,11 +125,14 @@ def _has_no_unit(adapter: Any, dimension: Any) -> bool:
     """Whether a dimension's value is a plain number, by its two values.
 
     ``Value`` is in the document's units and ``SystemValue`` in metres or
-    radians, so a length in a millimetre part reads 3 and 0.003; a number
-    with no unit reads the same in both. A length in a part whose length
-    unit is the metre reads the same too, so the document's unit is asked
-    then (``equations.document_units``); a zero, or a value or unit that
-    can't be read, says nothing.
+    radians, so a length in a millimetre part reads 3 and 0.003 (in an inch
+    part, 0.0591 and 0.0015 for 1.5 mm, live 2026-12-19); a number with no
+    unit reads the same in both. A length in a part whose length unit is the
+    metre reads the same too, so the document's unit is asked then
+    (``equations.document_units``). A zero is no evidence: every kind reads
+    0 in both (two thread angles at 0, live 2026-12-19), so it keeps its
+    named kind, a length by default; nor is a value or unit that can't be
+    read.
     """
     from .equations import document_units
 
@@ -138,7 +141,9 @@ def _has_no_unit(adapter: Any, dimension: Any) -> bool:
     numbers = all(
         isinstance(v, int | float) and not isinstance(v, bool) for v in (value, system)
     )
-    if not numbers or not system or not math.isclose(value, system, rel_tol=1e-9):
+    if not numbers or system == 0:
+        return False
+    if not math.isclose(value, system, rel_tol=1e-9):
         return False
     unit = document_units(adapter, adapter.currentModel)
     return unit is not None and unit != "m"
@@ -157,9 +162,9 @@ def dimension_kind(
     * an unnamed type whose display dimension (``display``, an
       ``IDisplayDimension``) is angular (:data:`ANGULAR_DISPLAY_TYPES`) is an
       angle;
-    * one whose ``Value`` and ``SystemValue`` agree is a plain number
-      (:data:`NUMBER_KIND`: units None, decimals kept), unless the part's
-      length unit is the metre (:func:`_has_no_unit`);
+    * one whose ``Value`` and ``SystemValue`` agree, and aren't 0, is a
+      plain number (:data:`NUMBER_KIND`: units None, decimals kept), unless
+      the part's length unit is the metre (:func:`_has_no_unit`);
     * anything else is a length, as every dimension was before.
     """
     dimension = _sw_type_info.flagged(dimension, "IDimension")

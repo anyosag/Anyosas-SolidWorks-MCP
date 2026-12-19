@@ -76,7 +76,7 @@ class _Extension:
         return self.length_unit
 
 
-MM, METRE = 0, 2  # swLengthUnit_e
+MM, METRE, INCH = 0, 2, 3  # swLengthUnit_e
 
 
 class _Model:
@@ -236,8 +236,18 @@ UNKNOWN = -1  # swDimensionParamTypeUnknown
         (LENGTH, 0.5, 0.5, METRE, {"value": 500.0, "units": "mm", "kind": "length"}),
         # The document's unit unread, a zero, or a real length: a length.
         (UNKNOWN, 3.0, 3.0, None, {"value": 3000.0, "units": "mm", "kind": "length"}),
-        (UNKNOWN, 0.0, 0.0, MM, {"value": 0.0, "units": "mm", "kind": "length"}),
         (LENGTH, 0.003, 3.0, MM, {"value": 3.0, "units": "mm", "kind": "length"}),
+        # A zero reads 0 in both, whatever it measures: no evidence, so it
+        # keeps its named kind, a length by default (live: two thread angles
+        # at 0, 2026-12-19).
+        (UNKNOWN, 0.0, 0.0, MM, {"value": 0.0, "units": "mm", "kind": "length"}),
+        (LENGTH, 0.0, 0.0, MM, {"value": 0.0, "units": "mm", "kind": "length"}),
+        (LENGTH, -0.0, 0.0, INCH, {"value": 0.0, "units": "mm", "kind": "length"}),
+        (ANGLE, 0.0, 0.0, MM, {"value": 0.0, "units": "deg", "kind": "angle"}),
+        # An inch part (the live probe's): 1.5 mm reads 0.0591 in; a number
+        # still reads the same in both.
+        (LENGTH, 0.0015, 0.0591, INCH, {"value": 1.5, "units": "mm", "kind": "length"}),
+        (UNKNOWN, 2.25, 2.25, INCH, {"value": 2.25, "units": None, "kind": "number"}),
         # An angle or a count is never asked further.
         (ANGLE, 1.0, 1.0, MM, {"value": 57.29578, "units": "deg", "kind": "angle"}),
         (COUNT, 4.0, 4.0, MM, {"value": 4.0, "units": "count", "kind": "count"}),
@@ -288,21 +298,24 @@ class _Display:
 
 
 @pytest.mark.parametrize(
-    ("kind", "shape", "expected"),
+    ("kind", "shape", "values", "expected"),
     [
-        (UNKNOWN, 3, "angle"),  # swAngularDimension
-        (UNKNOWN, 16, "angle"),  # swAngularOrdinateDimension
-        (UNKNOWN, 2, "length"),  # swLinearDimension
-        (LENGTH, 3, "length"),  # GetType names it: the display isn't asked
+        (UNKNOWN, 3, (0.5, 500.0), "angle"),  # swAngularDimension
+        (UNKNOWN, 16, (0.5, 500.0), "angle"),  # swAngularOrdinateDimension
+        (UNKNOWN, 2, (0.5, 500.0), "length"),  # swLinearDimension
+        (LENGTH, 3, (0.5, 500.0), "length"),  # GetType names it: display not asked
+        (UNKNOWN, 3, (0.0, 0.0), "angle"),  # an angle at 0 stays an angle
+        (UNKNOWN, 13, (0.0, 0.0), "length"),  # a zero says nothing more
     ],
 )
 def test_an_unnamed_type_takes_an_angle_from_its_display_dimension(
-    kind: int, shape: int, expected: str
+    kind: int, shape: int, values: tuple[float, float], expected: str
 ) -> None:
     harness = _Harness(None)
+    system, value = values
 
     found = io.dimension_kind(
-        harness, _Dimension(kind, 0.5, value=500.0), _Display(shape)
+        harness, _Dimension(kind, system, value=value), _Display(shape)
     )
 
     assert found[0] == expected

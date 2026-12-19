@@ -19,10 +19,15 @@ Checks, in order (``--only`` takes these names, comma-separated):
     A rod (radius 5, 20 long) with an M10x1.5 thread 6 mm long. Every
     dimension ``get_feature_definition`` gives for the thread is read raw too
     (``IDimension.GetType``, ``IDisplayDimension.GetType``, ``Value``,
-    ``SystemValue``): none reads 1000 mm or more, and one whose ``Value`` is
-    its ``SystemValue`` has no unit. With ``--thread-part``, a copy of that
-    file (an old part with a SweepThread whose D5 is its revolutions) is opened
-    read-only and each SweepThread's D5 must come back with no unit.
+    ``SystemValue``): none reads 1000 mm or more, and a nonzero one whose
+    ``Value`` is its ``SystemValue`` (a type ``GetType`` doesn't call an angle
+    or a count) has no unit. ``create_thread`` makes a blind thread, which has
+    no revolutions dimension, so the probe then sets the thread to end after
+    2.25 revolutions (raw ``IThreadFeatureData.EndCondition`` and
+    ``Revolutions``) and expects 2.25 back with no unit. With
+    ``--thread-part``, a copy of that file (an old part with a SweepThread
+    whose D5 is its revolutions) is opened read-only and each SweepThread's D5
+    must come back with no unit.
 ``depth_zero``
     An assembly of two blocks: ``list_features`` with depth 0 lists the
     assembly's own tree only, depth 1 its components' features too.
@@ -78,12 +83,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from solidworks_mcp.adapters.solidworks import io as sw_io
 from solidworks_mcp.adapters.solidworks import (
+    equations,
+    features,
     loaded_documents,
     reference_check,
     references,
 )
+from solidworks_mcp.adapters.solidworks import io as sw_io
 from solidworks_mcp.tools import automation
 from solidworks_mcp.utils import share_hosts
 
@@ -184,8 +191,91 @@ def _raw_dimensions(adapter: Any, feature_name: str) -> list[dict[str, Any]]:
     return found
 
 
-def _same(a: Any, b: Any) -> bool:
-    return speed._number(a) and speed._number(b) and abs(a - b) <= 1e-9 * max(abs(b), 1)
+def _plain_number(row: dict[str, Any]) -> bool:
+    """Whether a raw row is one the rule makes a ``number``: a type GetType
+    doesn't call an angle or a count, and a nonzero Value equal to its
+    SystemValue. A zero is no evidence: an angle and a length of 0 read 0 in
+    both (D1 and D8 of the first live run, 2026-12-19, angles at 0).
+    """
+    a, b = row.get("value"), row.get("system_value")
+    return (
+        row.get("param_type") not in (1, 2)
+        and speed._number(a)
+        and speed._number(b)
+        and b != 0
+        and abs(a - b) <= 1e-9 * max(abs(b), 1)
+    )
+
+
+#: ``swThreadEndCondition_e.swThreadEndCondition_Revolutions``.
+THREAD_END_REVOLUTIONS = 1
+#: The turns the thread is set to: GlauCO's threads had 2, 2.25 and 3.
+TURNS = 2.25
+
+
+def _thread_by_revolutions(adapter: Any, name: str, turns: float) -> dict[str, Any]:
+    """Make a thread end after ``turns`` revolutions; what SolidWorks read back.
+
+    ``create_thread`` makes a blind thread (``BlindDepth``), which has no
+    revolutions dimension (the first live run: D8, D7, D6, D4, D1); GlauCO's
+    D5 belonged to threads ended by revolutions. Raw COM on the probe's own
+    thread: ``IThreadFeatureData.EndCondition`` and ``Revolutions`` inside
+    ``AccessSelections`` / ``ModifyDefinition``.
+    """
+    null = features._null_callout()
+    model = adapter.currentModel
+    feature = model.FeatureByName(name)
+    sw_io._sw_type_info.flag_members(feature, "GetDefinition", "ModifyDefinition")
+    data = feature.GetDefinition()
+    sw_io._sw_type_info.flag_members(data, "AccessSelections", "ReleaseSelectionAccess")
+    accessed = data.AccessSelections(model, null)
+    data.EndCondition = THREAD_END_REVOLUTIONS
+    data.Revolutions = float(turns)
+    modified = feature.ModifyDefinition(data, model, null)
+    if not modified:
+        adapter._attempt(data.ReleaseSelectionAccess)
+    adapter._attempt(model.EditRebuild3)
+    after = model.FeatureByName(name)
+    sw_io._sw_type_info.flag_members(after, "GetDefinition")
+    read = after.GetDefinition()
+    return {
+        "accessed": accessed,
+        "modified": modified,
+        "end_condition": adapter._attempt(lambda: read.EndCondition),
+        "revolutions": adapter._attempt(lambda: read.Revolutions),
+    }
+
+
+def _document_unit(adapter: Any) -> Any:
+    return equations.document_units(adapter, adapter.currentModel)
+
+
+async def _thread_dimensions(p: Any, r: Any, name: str, label: str) -> list[Any]:
+    """The thread's dimensions as the tool gives them, checked; the raw rows live."""
+    definition = await p.ok("get_feature_definition", {"name": name})
+    dims = (definition.get("data") or definition).get("dimensions") or []
+    r.measure(f"{label}.type", _find(definition, "type"))
+    r.measure(f"{label}.dimensions", dims)
+    r.expect(
+        f"{label}: no dimension reads 1000 mm or more",
+        all(
+            not (d.get("units") == "mm" and speed._number(d.get("value")))
+            or abs(d["value"]) < 1000
+            for d in dims
+        ),
+        dims,
+    )
+    if not p.live:
+        return dims
+    raw = p.raw(f"{label}_dimensions", lambda: _raw_dimensions(p.adapter, name))
+    r.measure(f"{label}.raw", raw)
+    plain = [row for row in raw if _plain_number(row)]
+    r.expect(
+        f"{label}: a nonzero dimension whose Value is its SystemValue has no unit",
+        all(row["kind"][1] is None for row in plain) if plain else None,
+        plain,
+    )
+    return dims
 
 
 async def check_thread_units(p: Any, r: Any) -> None:
@@ -195,30 +285,39 @@ async def check_thread_units(p: Any, r: Any) -> None:
         "create_thread",
         {"size": "M10x1.5", "edge_point": [5.0, 0.0, 20.0], "length_mm": 6.0},
     )
-    name = _find(made, "feature") or _find(made, "name")
+    name = str(_find(made, "feature") or _find(made, "name"))
     r.measure("thread", _brief(made))
-    definition = await p.ok("get_feature_definition", {"name": str(name)})
-    dims = (definition.get("data") or definition).get("dimensions") or []
-    r.measure("type", _find(definition, "type"))
-    r.measure("dimensions", dims)
-    r.expect(
-        "no thread dimension reads 1000 mm or more",
-        all(
-            not (d.get("units") == "mm" and speed._number(d.get("value")))
-            or abs(d["value"]) < 1000
-            for d in dims
-        ),
-        dims,
-    )
     if p.live:
-        raw = p.raw("thread_dimensions", lambda: _raw_dimensions(p.adapter, str(name)))
-        r.measure("raw", raw)
-        same = [row for row in raw if _same(row.get("value"), row.get("system_value"))]
-        r.expect(
-            "a dimension whose Value is its SystemValue has no unit",
-            all(row["kind"][1] is None for row in same) if same else None,
-            same,
+        r.measure(
+            "document_unit", p.raw("document_unit", lambda: _document_unit(p.adapter))
         )
+    await _thread_dimensions(p, r, name, "blind")
+    if p.live:
+        changed = p.adapter._handle_com_operation(
+            "probe_thread_by_revolutions",
+            lambda: _thread_by_revolutions(p.adapter, name, TURNS),
+        )
+        r.measure(
+            "by_revolutions", changed.data if changed.is_success else changed.error
+        )
+        made_by_turns = changed.is_success and (changed.data or {}).get("modified")
+        r.expect(
+            f"the thread was set to end after {TURNS} revolutions",
+            bool(made_by_turns),
+            changed.data if changed.is_success else changed.error,
+        )
+        if made_by_turns:
+            dims = await _thread_dimensions(p, r, name, "turns")
+            turns = [
+                d
+                for d in dims
+                if speed._number(d.get("value")) and abs(d["value"] - TURNS) < 1e-6
+            ]
+            r.expect(
+                f"the {TURNS} revolutions come back as {TURNS} with no unit",
+                bool(turns) and all(d.get("units") is None for d in turns),
+                turns or dims,
+            )
     source = TARGET["thread_part"]
     if source is None:
         r.note("no --thread-part: the old SweepThread's D5 wasn't read")
@@ -539,7 +638,10 @@ CHECKS: dict[str, Any] = {
             ),
             ("GlaucoProbe_thread.SLDPRT", "GlaucoProbe_ThreadCopy (--thread-part)"),
             1.5,
-            raw_com="reads each thread dimension's types and values",
+            raw_com=(
+                "reads each thread dimension's types and values; sets the "
+                "thread to end after 2.25 revolutions"
+            ),
         ),
         Check(
             "depth_zero",
@@ -623,6 +725,8 @@ CHECKS: dict[str, Any] = {
 
 MEMBERS = (
     (sw_io, "dimension_kind"),
+    (equations, "document_units"),
+    (features, "_null_callout"),
     (sw_io._sw_type_info, "flag_members"),
     (sw_io._sw_type_info, "flagged"),
     (reference_check, "SEARCH_FILE_LOCATIONS"),
