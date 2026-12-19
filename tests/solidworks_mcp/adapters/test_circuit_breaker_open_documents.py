@@ -31,9 +31,26 @@ def inner() -> AsyncMock:
         "create_assembly",
         "activate_document",
         "save_body_as_part",
+        "close_leftover_documents",
     ):
         setattr(adapter, name, AsyncMock(return_value=_ok()))
     return adapter
+
+
+async def test_what_a_closed_assembly_held_goes_on_when_asked(inner: AsyncMock) -> None:
+    breaker = CircuitBreakerAdapter(adapter=inner)
+
+    await breaker.close_model(list_documents=True, list_used=True)
+    await breaker.close_leftover_documents(released=["C:/d/Lid.SLDPRT"])
+    await breaker.close_leftover_documents()
+
+    assert inner.close_model.await_args == call(
+        False, False, list_documents=True, list_used=True
+    )
+    assert inner.close_leftover_documents.await_args_list == [
+        call(released=["C:/d/Lid.SLDPRT"]),
+        call(),
+    ]
 
 
 async def test_the_flags_reach_the_adapter_when_set(inner: AsyncMock) -> None:

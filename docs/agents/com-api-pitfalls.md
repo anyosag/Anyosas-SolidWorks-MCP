@@ -1588,6 +1588,16 @@ the `GetFirstDocument` walk listed the same documents, but the case itself
 didn't arise: the derived part was open in its own window, so closing the
 assembly left it open, not loaded without one.
 
+That case is the common one. In the GlauCO session (2026-12-19) three parts
+an assembly held stayed open as windows after `close_model` closed it, and
+`close_leftovers` closed none: a part SolidWorks has opened or activated on its
+own keeps its window after its assembly goes. So `close_model` with
+`close_leftovers` now reads the assembly's components (`GetComponents(False)`
+and each one's `GetModelDoc2` path, `loaded_documents.used_paths`) before it
+closes, and closes those files too, window or not, when they have no unsaved
+changes and no open document that stays uses them (`leftovers.in_use` lists
+the ones left, with `used_by`). Not yet checked live.
+
 ## 55. The Dipper's other reports, measured
 
 Reported by "The Dipper" build (SOLIDWORKS 2026 SP4.1, a multibody master of about

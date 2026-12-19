@@ -625,6 +625,7 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
         overwrite_modified_references: bool = False,
         *,
         list_documents: bool = False,
+        list_used: bool = False,
     ) -> AdapterResult[Any]:
         """Close model through circuit breaker.
 
@@ -633,11 +634,19 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             overwrite_modified_references (bool): See ``SolidWorksAdapter.close_model``.
             list_documents (bool): See ``SolidWorksAdapter.close_model``;
                 passed on only when set.
+            list_used (bool): The same, for ``metadata["used_documents"]``.
 
         Returns:
             AdapterResult[Any]: The result produced by the operation.
         """
-        extras = {"list_documents": True} if list_documents else {}
+        extras = {
+            name: True
+            for name, wanted in (
+                ("list_documents", list_documents),
+                ("list_used", list_used),
+            )
+            if wanted
+        }
         return await self._execute_with_circuit_breaker(
             "close_model",
             lambda: self.adapter.close_model(
@@ -2281,12 +2290,20 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             error_results_are_failures=False,
         )
 
-    async def close_leftover_documents(self) -> AdapterResult[dict[str, Any]]:
-        """Close leftover documents through circuit breaker."""
+    async def close_leftover_documents(
+        self, released: list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Close leftover documents through circuit breaker.
+
+        Args:
+            released: See ``SolidWorksAdapter.close_leftover_documents``;
+                passed on only when given.
+        """
+        extras = {"released": released} if released else {}
         return await self._execute_with_circuit_breaker(
             "close_leftover_documents",
-            lambda: self.adapter.close_leftover_documents(),
-            input_dict={},
+            lambda: self.adapter.close_leftover_documents(**extras),
+            input_dict=extras,
         )
 
     async def list_assembly_parts(self) -> AdapterResult[dict[str, Any]]:

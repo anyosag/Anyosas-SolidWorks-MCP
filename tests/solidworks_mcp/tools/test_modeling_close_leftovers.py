@@ -52,16 +52,62 @@ async def test_close_the_active_document_and_the_leftovers() -> None:
 
     reply = await close(CloseModelInput(close_leftovers=True))
 
-    adapter.close_model.assert_awaited_once_with(False, False, list_documents=True)
+    adapter.close_model.assert_awaited_once_with(
+        False, False, list_documents=True, list_used=True
+    )
+    # A part's close held nothing: no released paths go on.
+    adapter.close_leftover_documents.assert_awaited_once_with()
     assert reply["status"] == "success"
     assert reply["message"] == (
-        "Model closed successfully; closed 1 leftover document(s)"
+        "Model closed successfully; closed 1 leftover document(s): Comb.SLDPRT"
     )
     assert reply["leftovers"] == LEFTOVERS
     assert reply["execution_time"] == 1.0
     assert "Stand.SLDPRT" in reply["warning"]
     assert "unsaved changes" in reply["warning"]
     assert "Holder.SLDPRT" in reply["warning"]
+
+
+async def test_the_closed_assemblys_parts_go_and_what_stays_is_said() -> None:
+    """GlauCO: three part windows stayed after their assembly closed."""
+    adapter = _adapter(AdapterResultStatus.SUCCESS)
+    held = ["C:/d/Lid.SLDPRT", "C:/d/Base.SLDPRT", "C:/d/Screw.SLDPRT"]
+    adapter.close_model.return_value = AdapterResult(
+        status=AdapterResultStatus.SUCCESS,
+        execution_time=0.5,
+        metadata={"closed": ["Box.SLDASM"], "used_documents": held},
+    )
+    adapter.close_leftover_documents.return_value = _result(
+        AdapterResultStatus.SUCCESS,
+        {
+            "closed": [
+                {"title": "Lid.SLDPRT", "path": held[0], "lock_file": None},
+                {"title": "Base.SLDPRT", "path": held[1], "lock_file": None},
+            ],
+            "still_loaded": [],
+            "kept_modified": [],
+            "in_use": [
+                {
+                    "title": "Screw.SLDPRT",
+                    "path": held[2],
+                    "used_by": ["Rack.SLDASM", "Sheet.SLDDRW"],
+                }
+            ],
+        },
+    )
+    close = await _close(adapter)
+
+    reply = await close(CloseModelInput(close_leftovers=True))
+
+    adapter.close_leftover_documents.assert_awaited_once_with(released=held)
+    assert reply["message"] == (
+        "Model closed successfully; closed 2 leftover document(s): Lid.SLDPRT, "
+        "Base.SLDPRT"
+    )
+    assert reply["warning"] == (
+        "Left open because another open document uses them: Screw.SLDPRT (used "
+        "by Rack.SLDASM, Sheet.SLDDRW)."
+    )
 
 
 async def test_keep_active_closes_only_the_leftovers() -> None:
@@ -88,7 +134,7 @@ async def test_nothing_active_still_closes_the_leftovers() -> None:
     without = await close(CloseModelInput())
 
     assert with_leftovers["status"] == "success"
-    assert with_leftovers["message"] == "closed 1 leftover document(s)"
+    assert with_leftovers["message"] == "closed 1 leftover document(s): Comb.SLDPRT"
     assert without["status"] == "error"
 
 

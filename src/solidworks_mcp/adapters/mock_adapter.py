@@ -849,6 +849,7 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         overwrite_modified_references: bool = False,
         *,
         list_documents: bool = False,
+        list_used: bool = False,
     ) -> AdapterResult[Any]:
         """Mock closing the current model.
 
@@ -861,6 +862,8 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             overwrite_modified_references (bool): See
                 ``SolidWorksAdapter.close_model``.
             list_documents (bool): Also give ``metadata["open_documents"]``.
+            list_used (bool): Also give ``metadata["used_documents"]``: an
+                assembly's component files (``_component_files``).
 
         Returns:
             AdapterResult[Any]: The result produced by the operation.
@@ -884,12 +887,21 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         self._models.pop(closing.path, None)
         self._current_model = None
 
+        # Only that document goes, as live when another shares its title.
+        metadata: dict[str, Any] = {
+            "closed": [document_label(closing.name, closing.path)]
+        }
+        if list_used:
+            metadata["used_documents"] = (
+                list(dict.fromkeys(self._component_files.values()))
+                if closing.type == "Assembly"
+                else []
+            )
         result: AdapterResult[Any] = AdapterResult(
             status=AdapterResultStatus.SUCCESS,
             data=None,
             execution_time=self._delays["model_operation"],
-            # Only that document goes, as live when another shares its title.
-            metadata={"closed": [document_label(closing.name, closing.path)]},
+            metadata=metadata,
         )
         if list_documents:
             _with_open_documents(result, self._models, self._current_model)
@@ -5319,13 +5331,26 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             execution_time=0.05,
         )
 
-    async def close_leftover_documents(self) -> AdapterResult[dict[str, Any]]:
-        """Mock closing the hidden documents nothing uses; modified ones stay."""
+    async def close_leftover_documents(
+        self, released: list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock closing the hidden documents nothing uses; modified ones stay.
+
+        A ``released`` document with a window (in ``_models``) is closed
+        too, unless it is the active one; the mock's open documents are never
+        modified or used by another.
+        """
         if not self._connected:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR, error="Not connected to SolidWorks"
             )
         closed, kept = [], []
+        active = self._current_model.path if self._current_model else None
+        for path in dict.fromkeys(released or []):
+            model = self._models.get(path)
+            if model is not None and path != active:
+                del self._models[path]
+                closed.append({"title": model.name, "path": path, "lock_file": None})
         for path, hidden in list(self._hidden_documents.items()):
             if path in self._models or hidden.get("used_by"):
                 continue
@@ -5337,7 +5362,12 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             closed.append({**entry, "lock_file": None})
         return AdapterResult(
             status=AdapterResultStatus.SUCCESS,
-            data={"closed": closed, "still_loaded": [], "kept_modified": kept},
+            data={
+                "closed": closed,
+                "still_loaded": [],
+                "kept_modified": kept,
+                "in_use": [],
+            },
             execution_time=0.05,
         )
 

@@ -1400,7 +1400,9 @@ class CloseModelInput(BaseModel):
         description=(
             "Also close documents SolidWorks still has loaded with no window that "
             "no open document uses, such as parts left by an assembly that was "
-            "closed. Ones with unsaved changes stay open and are listed"
+            "closed, and that assembly's parts even with a window of their own. "
+            "Ones with unsaved changes, or that another open document uses, "
+            "stay open and are listed"
         ),
     )
     keep_active: bool = Field(
@@ -3563,7 +3565,8 @@ async def register_modeling_tools(
         Use it when you are done with a document. Unsaved changes are lost unless `save`
         is on. With `close_leftovers` it also closes parts SolidWorks still has loaded
         with no window and no open document using them (left by a closed assembly; their
-        `~$` lock files stay until then), never one with unsaved changes;
+        `~$` lock files stay until then), and the closed assembly's parts even with a
+        window, never one with unsaved changes or that another open document uses;
         `list_open_documents` with `check_hidden` shows them first. Needs: an open,
         active document, unless `keep_active`. Changes: closes the document, and with
         `save` writes it first, without SolidWorks dialogs; a save that fails, or that
@@ -3571,7 +3574,7 @@ async def register_modeling_tools(
         leaves the document open. Returns: `saved`, whether a save was asked for,
         `closed` (the documents it closed, by file name), `open_documents` (those
         left: `title`, `type`, `active`, `modified`), and with `close_leftovers`
-        `leftovers` (`closed`, `still_loaded`, `kept_modified`).
+        `leftovers` (`closed`, `still_loaded`, `kept_modified`, `in_use`).
 
         Args:
             input_data: The close. Nothing is required: `save`,
@@ -3586,10 +3589,14 @@ async def register_modeling_tools(
         closed_active = False
         result = None
         if not input_data.keep_active:
+            # What a closed assembly held, read before it closes, so the
+            # parts it opened go with it even with windows of their own.
+            used = {"list_used": True} if input_data.close_leftovers else {}
             result = await adapter.close_model(
                 input_data.save,
                 input_data.overwrite_modified_references,
                 list_documents=True,
+                **used,
             )
             nothing_open = (
                 input_data.close_leftovers
@@ -3614,7 +3621,13 @@ async def register_modeling_tools(
             "close_leftover_documents",
             "The active adapter can't close documents loaded without a window.",
         )
-        left = await adapter.close_leftover_documents()
+        metadata = getattr(result, "metadata", None) if closed_active else None
+        released = (
+            metadata.get("used_documents") if isinstance(metadata, dict) else None
+        )
+        left = await adapter.close_leftover_documents(
+            **({"released": released} if released else {})
+        )
         require_success(left, context="Failed to close the leftover documents")
         leftovers = left.data if isinstance(left.data, dict) else {}
         closed = leftovers.get("closed") or []
@@ -3624,11 +3637,21 @@ async def register_modeling_tools(
             part
             for part in (
                 reply["message"],
-                f"closed {len(closed)} leftover document(s)",
+                f"closed {len(closed)} leftover document(s)"
+                + (f": {', '.join(d['title'] for d in closed)}" if closed else ""),
             )
             if part
         )
         notes = []
+        if in_use := leftovers.get("in_use"):
+            notes.append(
+                "Left open because another open document uses them: "
+                + ", ".join(
+                    f"{d['title']} (used by {', '.join(d.get('used_by') or [])})"
+                    for d in in_use
+                )
+                + "."
+            )
         if kept := leftovers.get("kept_modified"):
             notes.append(
                 "Left open because they have unsaved changes: "

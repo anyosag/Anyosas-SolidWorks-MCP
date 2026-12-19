@@ -24,6 +24,7 @@ def pooled() -> tuple[ConnectionPoolAdapter, AsyncMock]:
         "create_assembly",
         "activate_document",
         "save_body_as_part",
+        "close_leftover_documents",
     ):
         setattr(inner, name, AsyncMock(return_value=ok))
     pool = ConnectionPoolAdapter(adapter_factory=lambda: inner, pool_size=1)
@@ -67,6 +68,22 @@ async def test_the_flags_reach_the_adapter_when_set(
     assert inner.save_body_as_part.await_args == call(
         "Comb", "C:/c.sldprt", "C:/a.sldasm", list_documents=True
     )
+
+
+async def test_what_a_closed_assembly_held_goes_on_when_asked(
+    pooled: tuple[ConnectionPoolAdapter, AsyncMock],
+) -> None:
+    pool, inner = pooled
+
+    await pool.close_model(list_used=True)
+    await pool.close_leftover_documents(released=["C:/d/Lid.SLDPRT"])
+    await pool.close_leftover_documents()
+
+    assert inner.close_model.await_args == call(False, False, list_used=True)
+    assert inner.close_leftover_documents.await_args_list == [
+        call(released=["C:/d/Lid.SLDPRT"]),
+        call(),
+    ]
 
 
 async def test_the_calls_are_unchanged_without_them(

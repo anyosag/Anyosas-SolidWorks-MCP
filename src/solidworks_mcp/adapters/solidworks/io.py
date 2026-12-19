@@ -2227,6 +2227,7 @@ class SolidWorksIOMixin:
         overwrite_modified_references: bool = False,
         *,
         list_documents: bool = False,
+        list_used: bool = False,
     ) -> AdapterResult[Any]:
         """Close the current SolidWorks model and optionally save first.
 
@@ -2239,6 +2240,10 @@ class SolidWorksIOMixin:
             list_documents: Also put the documents still open (see
                 :func:`open_documents`) in the metadata, read in the same
                 operation.
+            list_used: Also put the files an assembly holds as components
+                (``loaded_documents.used_paths``, read before it closes) in
+                ``metadata["used_documents"]``, for
+                ``close_leftover_documents``.
 
         Returns:
             AdapterResult[Any]: Result of the close operation; a
@@ -2276,6 +2281,8 @@ class SolidWorksIOMixin:
                 )
                 if isinstance(outcome, saving.NeedsConfirmation):
                     return outcome
+            if list_used:
+                extra["used_documents"] = _loaded.used_paths(adapter, model)
             title = adapter._get_attr_or_call(model, "GetTitle")
             path = _loaded._text(adapter, model, "GetPathName")
             own = _loaded.normalize(path) if path else f"<{title}>"

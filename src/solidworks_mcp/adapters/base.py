@@ -606,6 +606,7 @@ class SolidWorksAdapter(ABC):
         overwrite_modified_references: bool = False,
         *,
         list_documents: bool = False,
+        list_used: bool = False,
     ) -> AdapterResult[Any]:
         """Close the current model.
 
@@ -617,6 +618,9 @@ class SolidWorksAdapter(ABC):
                 them in ``data.files``. Defaults to False.
             list_documents (bool): Also return the documents still open in
                 ``metadata["open_documents"]`` (see ``open_model``).
+            list_used (bool): Also return the files a closed assembly held as
+                components in ``metadata["used_documents"]``, for
+                ``close_leftover_documents``.
 
         Returns:
             AdapterResult[Any]: The result produced by the operation.
@@ -2443,12 +2447,20 @@ class SolidWorksAdapter(ABC):
             error="list_loaded_documents is not implemented by this adapter",
         )
 
-    async def close_leftover_documents(self) -> AdapterResult[dict[str, Any]]:
+    async def close_leftover_documents(
+        self, released: list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Close loaded documents with no window that no open document uses.
 
+        Args:
+            released: Paths a just-closed assembly held (``close_model``'s
+                ``metadata["used_documents"]``), closed too when no open
+                document uses them and they have no unsaved changes, even
+                with a window of their own.
+
         Returns:
-            AdapterResult[dict[str, Any]]: ``closed``, ``still_loaded`` and
-            ``kept_modified``, or error.
+            AdapterResult[dict[str, Any]]: ``closed``, ``still_loaded``,
+            ``kept_modified`` and ``in_use``, or error.
         """
         return AdapterResult(
             status=AdapterResultStatus.ERROR,
