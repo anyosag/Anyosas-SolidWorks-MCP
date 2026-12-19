@@ -1,8 +1,9 @@
-"""The analysis methods of ``PyWin32Adapter`` from "The Dipper" build.
+"""The analysis methods of ``PyWin32Adapter`` from "The Dipper" build, and later.
 
 ``rotation_clearance`` (``rotation_clearance.py``), ``volume_by_plane``
-(``plane_volume.py``), ``set_density`` (``density.py``) and
-``query_geometry`` (``geometry_query.py``). Each checks the
+(``plane_volume.py``), ``cross_section`` (``cross_section.py``),
+``set_density`` (``density.py``) and ``query_geometry``
+(``geometry_query.py``). Each checks the
 active document's type, then runs its work through ``_handle_com_operation``
 (one STA thread, the settle pause, the time limit) and drops the
 ``Error in <op>:`` prefix from expected failures.
@@ -25,7 +26,7 @@ DEFAULT_RANGE_DEG = (-180.0, 180.0)
 
 
 class SolidWorksAnalysisMixin:
-    """``rotation_clearance``, ``volume_by_plane``, ``set_density``, ``query_geometry``."""
+    """``rotation_clearance``, ``volume_by_plane``, ``cross_section``, ``set_density``, ``query_geometry``."""
 
     if TYPE_CHECKING:
         currentModel: Any
@@ -121,6 +122,27 @@ class SolidWorksAnalysisMixin:
                 _PART: lambda: volume_by_plane(
                     self, plane, point_mm, normal, bodies, enclosed, density_g_cm3
                 )
+            },
+        )
+
+    async def cross_section(
+        self,
+        plane: str | None = None,
+        point_mm: list[float] | None = None,
+        normal: list[float] | None = None,
+        axis: list[float] | None = None,
+        axis_point_mm: list[float] | None = None,
+        include: list[str] | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """The section of the active part or assembly by a plane (see ``cross_section``)."""
+        from .cross_section import cross_section
+
+        args = (plane, point_mm, normal, axis, axis_point_mm, include)
+        return self._run_on(
+            "cross_section",
+            {
+                _PART: lambda: cross_section(self, *args),
+                _ASSEMBLY: lambda: cross_section(self, *args, assembly=True),
             },
         )
 

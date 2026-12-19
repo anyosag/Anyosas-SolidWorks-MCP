@@ -2510,6 +2510,31 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             },
         )
 
+    async def cross_section(
+        self,
+        plane: str | None = None,
+        point_mm: list[float] | None = None,
+        normal: list[float] | None = None,
+        axis: list[float] | None = None,
+        axis_point_mm: list[float] | None = None,
+        include: list[str] | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Measure the section at a plane through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "cross_section",
+            lambda: self.adapter.cross_section(
+                plane, point_mm, normal, axis, axis_point_mm, include
+            ),
+            input_dict={
+                "plane": plane,
+                "point_mm": point_mm,
+                "normal": normal,
+                "axis": axis,
+                "axis_point_mm": axis_point_mm,
+                "include": include,
+            },
+        )
+
     async def set_density(
         self, density_g_cm3: float, remove_material: bool = False
     ) -> AdapterResult[dict[str, Any]]:

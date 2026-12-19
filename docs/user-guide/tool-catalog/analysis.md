@@ -4,7 +4,7 @@ Extract engineering properties from models: mass, volume, centre of mass, moment
 
 > **Prerequisite:** An active model (part or assembly) with solid geometry.
 
-**Total tools in this category: 11**
+**Total tools in this category: 12**
 
 ---
 
@@ -194,6 +194,37 @@ Measure the active part's volume, and mass, above and below a plane, without cut
 
 ```json
 {}
+```
+
+---
+
+### `cross_section`
+
+Cut the active part, or an assembly's components, by a plane and measure the section exactly.
+
+Each outline (loop) of the section comes with its area, perimeter and box, whether it is a hole and which loop it lies inside; with `axis`, its least and greatest distance from that axis (a tube cut square: its two radii). It cuts temporary copies of the bodies, so nothing in the document changes; an assembly's section is in the assembly's coordinates. Lines and arcs are measured exactly; other curves (an ellipse from an oblique cut) from points along them (`exact: false`). `check_mm2` compares the loops with SolidWorks' own face areas.
+
+**Prerequisite:** An open part or assembly with solid bodies
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `plane` | `str?` | — | `None` | A reference plane's name, e.g. 'Top Plane' or 'Section A' (Top, Front and Right work too) |
+| `point_mm` | `List[float]?` | — | `None` | Instead of plane: a point on it, [x, y, z] mm |
+| `normal` | `str | List[float]?` | — | `None` | With point_mm: the plane's normal, 'x', 'y', 'z', '-x', '-y', '-z' or [x, y, z] |
+| `axis` | `str | List[float]?` | — | `None` | Also give each outline's least and greatest distance from this axis (its radii): the axis' direction |
+| `axis_point_mm` | `List[float]?` | — | `None` | With axis: a point on it, [x, y, z] mm; the origin by default |
+| `include` | `List[str]?` | — | `None` | Only these: bodies in a part or components in an assembly; all by default |
+
+**Sample call:**
+
+```json
+{
+  "point_mm": [0, 20, 0],
+  "normal": "y",
+  "axis": "y"
+}
 ```
 
 ---

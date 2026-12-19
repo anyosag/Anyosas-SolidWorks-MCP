@@ -1098,6 +1098,7 @@ _ANSWERS: dict[str, tuple[str, ...]] = {
     "get_selected_entities": ("entities",),
     "get_sketch": ("sketch",),
     "query_geometry": ("data.faces", "data.edges"),
+    "cross_section": ("data.regions", "data.loops"),
     "check_interference": ("data.top_pairs",),
 }
 

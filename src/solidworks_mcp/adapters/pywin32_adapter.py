@@ -230,6 +230,7 @@ def _settle_seconds(variable: str, default: float) -> float:
 _READ_ONLY_OPERATIONS = frozenset(
     {
         "body_clearance",
+        "cross_section",
         "get_application_info",
         "get_appearance",
         "get_custom_properties",

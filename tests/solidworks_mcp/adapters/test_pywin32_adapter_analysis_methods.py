@@ -13,7 +13,7 @@ from solidworks_mcp.adapters import pywin32_adapter
 
 
 @pytest.mark.parametrize(
-    "name", ["rotation_clearance", "volume_by_plane", "set_density"]
+    "name", ["rotation_clearance", "volume_by_plane", "cross_section", "set_density"]
 )
 def test_the_method_comes_from_the_analysis_mixin(name: str) -> None:
     owner = next(
@@ -25,10 +25,11 @@ def test_the_method_comes_from_the_analysis_mixin(name: str) -> None:
     assert owner == "SolidWorksAnalysisMixin"
 
 
-def test_only_the_plane_volume_is_a_read() -> None:
+def test_only_the_plane_volume_and_the_section_are_reads() -> None:
     reads = pywin32_adapter._READ_ONLY_OPERATIONS
 
-    assert "volume_by_plane" in reads
+    # Both work on temporary bodies: nothing selected, rebuilt or redrawn.
+    assert {"volume_by_plane", "cross_section"} <= reads
     # Turning a component moves it, and a density changes the part.
     assert not {"rotation_clearance", "set_density"} & reads
     assert "rotation_clearance" not in pywin32_adapter._SELECTION_CLEARING_OPERATIONS

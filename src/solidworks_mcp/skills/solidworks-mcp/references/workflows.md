@@ -480,6 +480,21 @@ without cutting the part. Above is the side the normal points to. With
 ml (a cup's pocket below a fill line). For fill marks at several heights,
 call it once per plane (`create_reference_plane` with an offset makes them).
 
+## A cross-section: bores, seals and flow areas
+
+`cross_section` with a `plane` (or `point_mm` and `normal`) cuts temporary
+copies of the part's bodies, or an assembly's components in its coordinates,
+and reports the section from SolidWorks' geometry: each outline (loop) with
+its area, perimeter and box, which loops are holes (`hole`, and `inside`: the
+loop around it, across bodies too), and the net area. Give `axis` (and
+`axis_point_mm`) for each loop's least and greatest distance from it: a tube
+cut square gives two circles, its outer radius and its bore; a piston in a
+bore shows the gap as the bore's least radius less the piston's greatest.
+Don't slice an STL for this: lines and arcs come out exact, and the reply
+compares the loops with SolidWorks' own face areas. An oblique cut through
+a cylinder gives ellipses, read from points (`exact: false`); `include`
+limits it to some bodies or components.
+
 ## A part's mass without a library material (a resin)
 
 `set_density` with `density_g_cm3` (1.15 for a typical resin) gives the part

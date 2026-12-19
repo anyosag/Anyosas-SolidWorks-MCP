@@ -2694,6 +2694,37 @@ class SolidWorksAdapter(ABC):
             error="volume_by_plane is not implemented by this adapter",
         )
 
+    async def cross_section(
+        self,
+        plane: str | None = None,
+        point_mm: list[float] | None = None,
+        normal: list[float] | None = None,
+        axis: list[float] | None = None,
+        axis_point_mm: list[float] | None = None,
+        include: list[str] | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """The section of the active part, or assembly, by a plane.
+
+        Args:
+            plane (str | None): A reference plane's name.
+            point_mm (list[float] | None): Or a point on the plane, mm.
+            normal (list[float] | None): And its normal (a unit vector).
+            axis (list[float] | None): The direction of an axis for the
+                outlines' radii (a unit vector); None for no radii.
+            axis_point_mm (list[float] | None): A point on that axis, mm.
+            include (list[str] | None): Only these bodies (part) or
+                components (assembly); all when None.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The section's regions and loops,
+            each loop's area, perimeter, box and radii, and the net area, or
+            error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="cross_section is not implemented by this adapter",
+        )
+
     async def set_density(
         self, density_g_cm3: float, remove_material: bool = False
     ) -> AdapterResult[dict[str, Any]]:

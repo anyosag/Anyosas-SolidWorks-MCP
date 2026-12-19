@@ -17,6 +17,10 @@ _CALLS: list[tuple[str, tuple[Any, ...]]] = [
         ("lid-1", "base-1", [0, 0, 1], [0, 5, 0], [0, 170], 2.0, 0.05),
     ),
     ("volume_by_plane", (None, [0, 4, 0], [0, 1, 0], ["Cup"], True, 1.15)),
+    (
+        "cross_section",
+        (None, [0, 4, 0], [0, 1, 0], [0, 1, 0], [5, 0, 0], ["Tube-1"]),
+    ),
     ("set_density", (1.15, True)),
     (
         "set_component_transform",

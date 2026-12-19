@@ -100,6 +100,7 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "check_interference": _STABLE,
     "check_wall_thickness": _UNCHECKED,
     "check_printability": _UNCHECKED,
+    "cross_section": _UNCHECKED,
     "get_mass_properties": _STABLE,
     "get_material_properties": _PLANNED,
     "query_geometry": _UNCHECKED,

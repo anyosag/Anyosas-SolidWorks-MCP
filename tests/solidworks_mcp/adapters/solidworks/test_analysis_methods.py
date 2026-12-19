@@ -8,6 +8,7 @@ import pytest
 
 from solidworks_mcp.adapters.base import AdapterResult, AdapterResultStatus
 from solidworks_mcp.adapters.solidworks import analysis_methods as am
+from solidworks_mcp.adapters.solidworks import cross_section as cs
 from solidworks_mcp.adapters.solidworks import density, plane_volume
 from solidworks_mcp.adapters.solidworks import rotation_clearance as rc
 
@@ -107,6 +108,41 @@ async def test_the_volume_and_the_density_run_on_a_part(calls: list[Any]) -> Non
         ("volume", ("Top Plane", None, None, ["A"], True, 1.15)),
         ("density", (1.15, True)),
     ]
+
+
+@pytest.mark.parametrize(("doc_type", "assembly"), [(1, False), (2, True)])
+async def test_the_section_runs_on_a_part_or_an_assembly(
+    monkeypatch: pytest.MonkeyPatch, doc_type: int, assembly: bool
+) -> None:
+    seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def work(adapter: Any, *args: Any, **kw: Any) -> dict[str, Any]:
+        seen.append((args, kw))
+        return {"ran": "section"}
+
+    monkeypatch.setattr(cs, "cross_section", work)
+    harness = _Harness(doc_type)
+
+    result = await harness.cross_section(
+        None, [0, 5, 0], [0, 1, 0], [0, 1, 0], [1, 0, 0], ["Tube"]
+    )
+
+    assert result.data == {"ran": "section"}
+    assert seen == [
+        (
+            (None, [0, 5, 0], [0, 1, 0], [0, 1, 0], [1, 0, 0], ["Tube"]),
+            {"assembly": True} if assembly else {},
+        )
+    ]
+    assert harness.operations == ["cross_section"]
+
+
+async def test_a_drawing_has_no_section(calls: list[Any]) -> None:
+    result = await _Harness(3).cross_section("Top Plane")
+
+    assert "needs an active part or assembly document (active document is drawing)" in (
+        result.error or ""
+    )
 
 
 @pytest.mark.parametrize(

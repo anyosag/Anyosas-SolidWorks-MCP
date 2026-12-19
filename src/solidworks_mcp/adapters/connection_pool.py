@@ -2182,6 +2182,23 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             ),
         )
 
+    async def cross_section(
+        self,
+        plane: str | None = None,
+        point_mm: list[float] | None = None,
+        normal: list[float] | None = None,
+        axis: list[float] | None = None,
+        axis_point_mm: list[float] | None = None,
+        include: list[str] | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Measure the section at a plane using pool."""
+        return await self._execute_with_pool(
+            "cross_section",
+            lambda adapter: adapter.cross_section(
+                plane, point_mm, normal, axis, axis_point_mm, include
+            ),
+        )
+
     async def set_density(
         self, density_g_cm3: float, remove_material: bool = False
     ) -> AdapterResult[dict[str, Any]]:

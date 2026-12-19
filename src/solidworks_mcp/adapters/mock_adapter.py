@@ -6388,6 +6388,126 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             execution_time=self._delays["model_operation"],
         )
 
+    def _mock_plane(
+        self,
+        plane: str | None,
+        point_mm: list[float] | None,
+        normal: list[float] | None,
+    ) -> tuple[str | None, list[float], list[float]] | str:
+        """The plane asked for (name, point mm, normal), or the refusal."""
+        from .solidworks.placement import unit_vector
+        from .solidworks.plane_volume import plane_problem
+        from .solidworks.sketch import plane_candidates_for
+
+        problem = plane_problem(plane, point_mm, normal)
+        if problem:
+            return f"Invalid request: {problem}"
+        if not plane:
+            origin = [float(v) for v in point_mm or ()]
+            return None, origin, unit_vector(normal or ())
+        names = plane_candidates_for(plane)[1]
+        known = next((n for n in names if n in self._MOCK_PLANES), None)
+        if known is None:
+            return (
+                f"Plane not found: {plane}. Use a plane's name from list_features, "
+                "such as Top Plane, or give point_mm and normal."
+            )
+        origin, direction = self._MOCK_PLANES[known]
+        return known, list(origin), list(direction)
+
+    def _mock_section_boxes(
+        self, include: list[str] | None
+    ) -> tuple[str, dict[str, list[float]]] | str:
+        """The frame and each body's (part) or component's (assembly) box, mm; or the refusal."""
+        from .solidworks.clearance import transform_box
+
+        model = self._current_model
+        if model.type == "Part":
+            store = self._mock_bodies()
+            missing = self._mock_missing(list(include or ()))
+            if missing is not None:
+                return str(missing.error)
+            names = list(include or store)
+            return "part", {name: list(store[name]["box"]) for name in names}
+        absent = [n for n in include or () if n not in self._components]
+        if absent:
+            return (
+                f"Component(s) not found: {', '.join(absent)}. The assembly's part "
+                f"components: {', '.join(self._components) or 'none'}."
+            )
+        boxes = {}
+        for name in include or self._components:
+            box = self.component_boxes_mm.get(name, self._DEFAULT_COMPONENT_BOX_MM)
+            if box is not None:
+                boxes[name] = transform_box(list(box), *self._mock_placement(name))
+        return "assembly", boxes
+
+    async def cross_section(
+        self,
+        plane: str | None = None,
+        point_mm: list[float] | None = None,
+        normal: list[float] | None = None,
+        axis: list[float] | None = None,
+        axis_point_mm: list[float] | None = None,
+        include: list[str] | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock a section: each body (or placed component) is its box, cut exactly.
+
+        Only the default planes are known by name; a mock box has no holes,
+        so every region is one outline of straight edges.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks.cross_section import Outline, Region, section_reply
+        from .solidworks.section_geometry import Axis, Plane, box_section
+
+        def refused(error: str) -> AdapterResult[dict[str, Any]]:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=error)
+
+        model = self._current_model
+        if model is None:
+            return refused("No active model")
+        if model.type not in ("Part", "Assembly"):
+            return refused(
+                "cross_section needs an active part or assembly document (active "
+                f"document is {model.type.lower()})."
+            )
+        if include and len(set(include)) != len(include):
+            return self._mock_invalid("include names one twice.")
+        chosen = self._mock_plane(plane, point_mm, normal)
+        if isinstance(chosen, str):
+            return refused(chosen)
+        name, origin, direction = chosen
+        found = self._mock_section_boxes(include)
+        if isinstance(found, str):
+            return refused(found)
+        frame, boxes = found
+        if not boxes:
+            return refused(f"The {frame} has no solid body to cut.")
+        await asyncio.sleep(self._delays["model_operation"])
+        flat = Plane.through(origin, direction)
+        regions = [
+            Region(body, None, [Outline(True, pieces)])
+            for body, box in boxes.items()
+            if (pieces := box_section(box, flat))
+        ]
+        line_of = (
+            None
+            if axis is None
+            else Axis.through(list(axis_point_mm or (0.0, 0.0, 0.0)), axis)
+        )
+        info = {
+            "name": name,
+            "origin_mm": [round(v, 6) + 0.0 for v in origin],
+            "normal": [round(v, 9) + 0.0 for v in direction],
+        }
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data=section_reply(info, flat, line_of, regions, frame, len(boxes)),
+            execution_time=self._delays["model_operation"],
+        )
+
     async def set_density(
         self, density_g_cm3: float, remove_material: bool = False
     ) -> AdapterResult[dict[str, Any]]:

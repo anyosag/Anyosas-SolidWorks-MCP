@@ -369,6 +369,88 @@ class VolumeByPlaneInput(CompatInput):
         return None if self.normal is None else axis_vector(self.normal)
 
 
+class CrossSectionInput(CompatInput):
+    """Input schema for the section at a plane.
+
+    Attributes:
+        plane (str | None): A reference plane's name.
+        point_mm (list[float] | None): Or a point on the plane.
+        normal (str | list[float] | None): And its normal.
+        axis (str | list[float] | None): The direction of the axis for radii.
+        axis_point_mm (list[float] | None): A point on that axis.
+        include (list[str] | None): Only these bodies or components.
+    """
+
+    plane: str | None = Field(
+        default=None,
+        description=(
+            "A reference plane's name, e.g. 'Top Plane' or 'Section A' (Top, Front "
+            "and Right work too)"
+        ),
+    )
+    point_mm: list[float] | None = Field(
+        default=None,
+        min_length=3,
+        max_length=3,
+        description="Instead of plane: a point on it, [x, y, z] mm",
+    )
+    normal: str | list[float] | None = Field(
+        default=None,
+        description=(
+            "With point_mm: the plane's normal, 'x', 'y', 'z', '-x', '-y', '-z' or "
+            "[x, y, z]"
+        ),
+    )
+    axis: str | list[float] | None = Field(
+        default=None,
+        description=(
+            "Also each outline's least and greatest distance from this axis (its "
+            "radii): its direction, 'x', 'y', 'z' or [x, y, z]"
+        ),
+    )
+    axis_point_mm: list[float] | None = Field(
+        default=None,
+        min_length=3,
+        max_length=3,
+        description="With axis: a point on it, [x, y, z] mm; the origin by default",
+    )
+    include: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Only these bodies (part, `list_bodies`) or components (assembly, "
+            "`list_components`); all by default"
+        ),
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        from ..adapters.solidworks.placement import axis_vector
+        from ..adapters.solidworks.plane_volume import plane_problem
+
+        self.plane = (self.plane or "").strip() or None
+        problem = plane_problem(self.plane, self.point_mm, self.normal)
+        if problem:
+            raise ValueError(problem)
+        if self.normal is not None:
+            axis_vector(self.normal)
+        if self.axis is not None:
+            axis_vector(self.axis)
+        elif self.axis_point_mm is not None:
+            raise ValueError("axis_point_mm needs axis, the axis' direction")
+        if self.include is not None:
+            names = [n.strip() for n in self.include]
+            if any(not n for n in names) or len(set(names)) != len(names):
+                raise ValueError("include holds a blank or repeated name")
+            self.include = names
+
+    def vector(self, name: str) -> list[float] | None:
+        """The ``normal`` or the ``axis`` as a unit vector, or None when not given."""
+        from ..adapters.solidworks.placement import axis_vector
+
+        value = getattr(self, name)
+        return None if value is None else axis_vector(value)
+
+
 class QueryGeometryInput(CompatInput):
     """Input schema for the faces and edges near a point.
 
@@ -965,6 +1047,59 @@ def _volume_reply(data: dict[str, Any], execution_time: float) -> dict[str, Any]
     return reply
 
 
+def _section_reply(data: dict[str, Any], execution_time: float) -> dict[str, Any]:
+    """The cross_section reply: the section in words, and warnings."""
+    plane = data.get("plane") or {}
+    where = plane.get("name") or f"the plane through {plane.get('origin_mm')} mm"
+    regions, loops = data.get("region_count", 0), data.get("loop_count", 0)
+    if not regions:
+        message = (
+            f"{where} cuts none of the {data.get('bodies_checked', 0)} solid "
+            "body(ies) checked: the section is empty"
+        )
+    else:
+        message = (
+            f"Section at {where}: {regions} region(s), {loops} loop(s) of which "
+            f"{data.get('hole_count', 0)} hole(s); net area "
+            f"{data.get('net_area_mm2')} mm²"
+        )
+        if data.get("min_radius_mm") is not None:
+            message += (
+                f"; {data['min_radius_mm']:g} to {data['max_radius_mm']:g} mm from "
+                "the axis"
+            )
+    warnings = []
+    if data.get("check_ok") is False:
+        warnings.append(
+            f"The loops give {data.get('loops_net_mm2')} mm² where SolidWorks' "
+            f"face areas give {data.get('net_area_mm2')} mm² ({data.get('check_mm2')} "
+            "mm² apart): an edge may have been read wrong. net_area_mm2 and each "
+            "region's area_mm2 are SolidWorks' own."
+        )
+    if data.get("exact") is False:
+        warnings.append(
+            "Some outlines have edges that are neither lines nor arcs (an oblique "
+            "cut through a cylinder gives ellipses): their loops' areas, radii and "
+            "boxes come from points along them (exact: false). Region areas are "
+            "SolidWorks' own."
+        )
+    listed = len(data.get("loops") or [])
+    if listed < loops:
+        warnings.append(
+            f"Listed the loops of the largest regions, {listed} of {loops}; "
+            "include or another plane narrows it."
+        )
+    reply: dict[str, Any] = {
+        "status": "success",
+        "message": message,
+        "data": data,
+        "execution_time": execution_time,
+    }
+    if warnings:
+        reply["warning"] = " ".join(warnings)
+    return reply
+
+
 async def register_analysis_tools(
     mcp: FastMCP, adapter: SolidWorksAdapter, config: dict[str, Any]
 ) -> int:
@@ -1416,6 +1551,46 @@ async def register_analysis_tools(
         require_success(result, context="Failed to measure the volume by the plane")
         data = result.data if isinstance(result.data, dict) else {}
         return _volume_reply(data, result.execution_time)
+
+    @mcp.tool()
+    async def cross_section(input_data: CrossSectionInput) -> dict[str, Any]:
+        """Cut the active part, or an assembly's components, by a plane and measure the section exactly.
+
+        Use it for bores, seals and flow areas: each outline (loop) with its area,
+        perimeter and box, which outlines are holes in which, and the net area; with
+        `axis`, each outline's least and greatest distance from it (a tube cut square
+        gives two circles and its two radii). Give a named plane, or `point_mm` and
+        `normal`. It cuts temporary copies of the bodies, so nothing changes; an
+        assembly's section is in its coordinates. Lines and arcs are exact; other
+        curves come from points along them (`exact: false`). Needs: an open part or
+        assembly. Read-only. Returns: `data` with `net_area_mm2`, `regions` (`body`,
+        `area_mm2`, `outer`, `holes`), `loops` (`area_mm2`, `perimeter_mm`,
+        `box_mm`, `inside`, radii), `check_mm2` and `plane`.
+
+        Args:
+            input_data: The plane. `plane`, or `point_mm` and `normal`, is
+                required; `axis` and `include` are optional.
+
+        Returns:
+            dict[str, Any]: The section.
+        """
+        input_data = normalize_input(input_data, CrossSectionInput)
+        require_capability(
+            adapter,
+            "cross_section",
+            "The active adapter does not support cross_section; nothing was measured.",
+        )
+        result = await adapter.cross_section(
+            input_data.plane,
+            input_data.point_mm,
+            input_data.vector("normal"),
+            input_data.vector("axis"),
+            input_data.axis_point_mm,
+            input_data.include,
+        )
+        require_success(result, context="Failed to measure the section at the plane")
+        data = result.data if isinstance(result.data, dict) else {}
+        return _section_reply(data, result.execution_time)
 
     @mcp.tool()
     async def query_geometry(input_data: QueryGeometryInput) -> dict[str, Any]:

@@ -12,6 +12,7 @@ from solidworks_mcp.adapters.mock_adapter import MockSolidWorksAdapter
 _CALLS: list[tuple[str, tuple[Any, ...]]] = [
     ("rotation_clearance", ("Lid", "Base", [0.0, 0.0, 1.0])),
     ("volume_by_plane", ("Top Plane",)),
+    ("cross_section", ("Top Plane",)),
     ("set_density", (1.15,)),
 ]
 
