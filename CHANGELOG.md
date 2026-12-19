@@ -88,8 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     "all" or names) and reply `by_configuration`, so a dimension, a distance
     or angle mate's value, or a feature's, mate's or component's suppression
     can differ by configuration. `add_mate` returns the mate's `name`, and
-    for distance and angle mates its `dimension`. Live: the assembly check
-    11/11.
+    for distance and angle mates its `dimension`. Live: 27/27 (part 16,
+    assembly 11).
   - **`open_model` checks references before it waits on a dead share.** Each
     network host in the saved reference paths (UNC or a mapped drive) is
     tried on port 445 within `SOLIDWORKS_MCP_SHARE_TIMEOUT_SECONDS` (default
@@ -98,7 +98,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     assembly in Large Design Review with the components that are there
     loaded, a drawing in detailing mode; "Search file locations" and "Load
     referenced documents" are off for the open and put back) or `"search"`.
-    `list_references` lists `unreachable` paths without reading them.
+    `list_references` lists `unreachable` paths without reading them. Live,
+    with a reference repointed to a host that never answers:
+    `list_references` named it in 2.3 s, the plain open was refused in
+    0.01 s, and the skip open loaded the assembly without waiting.
   - **No commands into SolidWorks' low-memory box.** While SolidWorks shows
     "Your system is running critically low on committed memory", which Esc
     and `WM_CLOSE` don't close and which comes back with every command (28
@@ -502,9 +505,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Thread revolutions read as millimetres.** A dimension whose type
   SolidWorks doesn't name was taken as a length, so a SweepThread's D5 of 3
   turns read 3000 mm. A dimension is now also judged by its display
-  dimension (angular) and by whether `Value` equals `SystemValue`; such a
-  dimension is a `number` with no unit in `get_feature_definition`,
-  `get_dimension`, `set_dimension` and `list_model_dimensions`.
+  dimension (angular) and by whether a nonzero `Value` equals its
+  `SystemValue`; such a dimension is a `number` with no unit in
+  `get_feature_definition`, `get_dimension`, `set_dimension` and
+  `list_model_dimensions`. Live: a thread ended after 2.25 revolutions reads
+  D5 = 2.25 with no unit (SolidWorks gives its type as -1).
 - **`set_dimension` with `configurations: "all"`** left a configuration
   that held its own value unchanged (live: Pressed stayed 6 mm when 8 was
   set in all); `SetSystemValue3`'s "all configurations" skips such a one.
