@@ -5,10 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-> Version history splits in two: the `3.x` entries at the bottom are the
-> original TypeScript/winax implementation. The project is now a Python +
-> pywin32 MCP server and restarted its own versioning at `1.0.0`; the `1.x`
-> and `2.x` entries are the current line.
+> Version history splits in two: the entries below `1.1.0` (`3.1.0` down to
+> `1.0.0`) are the original TypeScript/winax implementation. The project is
+> now a Python + pywin32 MCP server and restarted its own versioning; the
+> `1.x` entries from `1.1.0` up are the current line. The release of
+> 2026-11-09 was published as `2.0.0` and renumbered `1.6.0` on 2026-12-19,
+> so the current line stays in `1.x`; the next release is `1.7.0`.
 
 ## [Unreleased]
 
@@ -670,7 +672,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`swRebuildActiveDoc` avoided the box but showed a "Loading..." dialog that
   took the foreground). Your own rebuild preference is unchanged.
 
-## [2.0.0] - 2026-11-09
+## [1.6.0] - 2026-11-09
 
 ### Added
 
