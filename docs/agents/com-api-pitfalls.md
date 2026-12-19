@@ -1926,6 +1926,30 @@ reading back an activation or marking the active one in a list.
 
 ---
 
+## 67. `ICurve.Evaluate2` takes the curve's own parameters, not the edge's
+
+**Symptom:** points read along an edge land off it. A slot's section came out
+47.85 mm² instead of 76.27, its loop 0.5 to 7.25 mm from the slot's axis where
+every edge runs 3 to 7.
+
+**Root cause:** `IEdge.GetCurveParams2` gives the edge's start and end
+parameters ([6] and [7]), but `ICurve.Evaluate2` at those values missed the
+edge on every section edge measured, lines included (SOLIDWORKS 2026 SP4.1,
+`tests/scripts/probe_glauco_sections.py`, `arcs`, `edge_reads`, 2026-12-19).
+A circle's parameter range is still its angle, so a whole arc read by its
+centre, radius and ends came out right; only points taken off the curve went
+wrong.
+
+**Fix:** read points with `IEdge.Evaluate2` at `GetCurveParams2`'s range,
+which followed every edge, or on the curve over `ICurve.GetEndParams` or the
+parameters `ICurve.ReverseEvaluate` gives at the edge's ends (both followed
+too). Check a range before trusting it: the first and last points are the
+edge's ends and the middle lies on the edge (`IEdge.GetClosestPointOn`), as
+`cross_section._reader` does. Pick a half circle's side by which middle the
+edge holds, not by a point taken off the curve.
+
+---
+
 ## Adapter wiring traps — not COM, same silent-failure shape
 
 These are not SolidWorks issues, but they fail the same way: the code imports, the tests

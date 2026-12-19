@@ -31,7 +31,9 @@ the section from SolidWorks' own geometry, on temporary bodies only:
   ends are the edge's and whose middle is on it (``_reader``): the live
   probe's slot had a half circle that read as a curve, and
   ``ICurve.Evaluate2`` at ``GetCurveParams2``'s parameters gave points off
-  it. Points that all lie on one circle make that circle, exactly
+  it (the rerun found that true of every edge; ``IEdge.Evaluate2`` at the
+  same range followed each, so it is tried first). Points that all lie on
+  one circle make that circle, exactly
   (``section_geometry.as_arc``).
 
 ``section_geometry`` measures the loops; the reply compares their areas with
@@ -380,17 +382,20 @@ def _readers(
 ) -> Iterator[Reader]:
     """Ways to read points along the edge, the likeliest first.
 
-    ``GetCurveParams2``'s range on the curve (``ICurve.Evaluate2``) and on
-    the edge (``IEdge.Evaluate2``); the curve's own range
+    ``GetCurveParams2``'s range on the edge (``IEdge.Evaluate2``) and on the
+    curve (``ICurve.Evaluate2``); the curve's own range
     (``ICurve.GetEndParams``), and the curve's parameters at the edge's ends
-    (``ICurve.ReverseEvaluate``), each on the curve.
+    (``ICurve.ReverseEvaluate``), each on the curve. Live on SOLIDWORKS 2026
+    SP4.1 the edge's way followed every section edge and the curve's way at
+    the same range missed every one, lines included, so the edge's comes
+    first.
     """
 
     def along(handle: Any, interface: str, a: float, b: float) -> Reader:
         return lambda share: _point(adapter, handle, interface, a + (b - a) * share)
 
-    yield along(curve_handle, "ICurve", t0, t1)
     yield along(edge, "IEdge", t0, t1)
+    yield along(curve_handle, "ICurve", t0, t1)
     for span in (
         lambda: _end_params(adapter, curve_handle),
         lambda: _reverse_params(adapter, curve_handle, ends),

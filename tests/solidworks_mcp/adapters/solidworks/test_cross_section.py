@@ -195,7 +195,7 @@ def test_the_live_slot_s_half_circle_that_read_as_a_curve() -> None:
     ("switches", "read_by"),
     [
         ({"closest_untrimmed": True}, "edge"),
-        ({"closest_fails": True}, "curve"),
+        ({"closest_fails": True, "edge_evaluate_fails": True}, "curve"),
         ({"circles_as_splines": True, "edge_evaluate_fails": True}, "end_params"),
         (
             {
@@ -233,7 +233,8 @@ def test_a_curved_edge_no_way_of_reading_follows_is_an_error() -> None:
 
 
 def test_a_curve_whose_points_stop_coming_is_an_error() -> None:
-    world = fs.World(evaluations_left=10)
+    # IEdge.Evaluate2 fails, so the curve's own way is used, and its points stop.
+    world = fs.World(evaluations_left=10, edge_evaluate_fails=True)
     world.body("Oval", fs.Lump((fs.Ring((fs.ellipse((0, 0), 6, 2),)),), high=10.0))
 
     with pytest.raises(RuntimeError, match="could not be read \\(Evaluate2\\)"):
@@ -289,8 +290,10 @@ def test_an_ellipse_comes_from_points_and_says_so() -> None:
     h = ((6.0 - 2.0) / (6.0 + 2.0)) ** 2
     perimeter = math.pi * 8.0 * (1 + 3 * h / (10 + math.sqrt(4 - 3 * h)))
     assert loop["perimeter_mm"] == pytest.approx(perimeter, rel=1e-6)
-    # Three to check the way of reading it, then every point.
-    assert world.evaluations == cs.CURVE_SAMPLES + 4
+    # Three to check the way of reading it (the edge's, tried first), then
+    # every point; none taken off the curve.
+    assert world.edge_evaluations == cs.CURVE_SAMPLES + 4
+    assert world.evaluations == 0
 
 
 def test_loops_from_points_and_solidworks_area_need_only_agree_to_a_thousandth(
