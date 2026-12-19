@@ -124,6 +124,67 @@ def test_a_piece_turned_round() -> None:
     assert _ellipse(3, 1, 8).middle() == pytest.approx((-3.0, 0.0))
 
 
+@pytest.mark.parametrize(
+    ("start", "end", "want"),
+    [
+        (
+            (1.0, 0.0),
+            (0.0, 1.0),
+            [(0.70710678, 0.70710678), (-0.70710678, -0.70710678)],
+        ),
+        # A half circle: the middle left of the chord (running -X: -Y) first.
+        ((1.0, 0.0), (-1.0, 0.0), [(0.0, -1.0), (0.0, 1.0)]),
+    ],
+)
+def test_the_middles_of_the_two_arcs_between_two_points(start, end, want) -> None:
+    found = sg.middles((0.0, 0.0), 1.0, start, end)
+
+    assert [list(p) for p in found] == [pytest.approx(list(p)) for p in want]
+
+
+def _round(centre: tuple[float, float], r: float, a0: float, a1: float, n: int = 129):
+    return [
+        (
+            centre[0] + r * math.cos(a0 + (a1 - a0) * i / (n - 1)),
+            centre[1] + r * math.sin(a0 + (a1 - a0) * i / (n - 1)),
+        )
+        for i in range(n)
+    ]
+
+
+@pytest.mark.parametrize(("a0", "a1"), [(0.5, 2.0), (2.0, 0.5), (-1.0, 4.0)])
+def test_points_on_one_circle_make_that_arc(a0: float, a1: float) -> None:
+    points = _round((100.0, -50.0), 3.0, a0, a1)
+
+    piece = sg.as_arc(points)
+
+    assert piece is not None and piece.kind == "arc"
+    assert piece.center == pytest.approx((100.0, -50.0))
+    assert piece.radius == pytest.approx(3.0)
+    assert piece.sweep == pytest.approx(a1 - a0)
+
+
+def test_points_round_a_whole_circle_make_it() -> None:
+    piece = sg.as_arc(_round((0.0, 0.0), 2.0, 0.0, TAU))
+
+    assert piece is not None and piece.sweep == pytest.approx(TAU)
+    assert sg.piece_area(piece) == pytest.approx(4.0 * math.pi, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        [(float(i), 0.0) for i in range(9)],
+        [(1.0, 1.0)],
+        list(_ellipse(6.0, 2.0).points),
+        _round((0.0, 0.0), 3.0, 0.0, 2.0)[:-1] + [(10.0, 10.0)],
+    ],
+    ids=["line", "one point", "ellipse", "one point off"],
+)
+def test_points_not_on_one_circle_make_none(points) -> None:
+    assert sg.as_arc(points) is None
+
+
 # ---- loops -------------------------------------------------------------------------------
 
 

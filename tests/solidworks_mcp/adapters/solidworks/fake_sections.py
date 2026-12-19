@@ -20,9 +20,16 @@ circles), a stepped shaft two lumps of one body.
 * A loop gives ``IsOuter`` and its edges in another order than the profile's,
   every other one run backwards.
 * An edge gives ``GetCurve`` and ``GetCurveParams2`` (start, end, the
-  parameter range: an angle on a circle or an ellipse, a length on a line).
-* A curve gives ``IsLine``, ``IsCircle``, ``CircleParams``, ``Evaluate2`` and
-  ``GetLength3``.
+  parameter range: an angle on a circle or an ellipse, a length on a line),
+  ``Evaluate2`` at those parameters, and ``GetClosestPointOn`` (trimmed to
+  an arc's ends unless ``closest_untrimmed``).
+* A curve gives ``IsLine``, ``IsCircle``, ``CircleParams``, ``Evaluate2``,
+  ``GetEndParams`` and ``ReverseEvaluate``. With ``curve_params`` ``unit``
+  its own parameter runs 0 to 1 over the edge and ``Evaluate2`` at the
+  edge's parameters lands off it; with ``circles_as_splines`` ``IsCircle``
+  says no to a circle. Together they reproduce the live probe's slot
+  (SOLIDWORKS 2026 SP4.1, 2026-12-19), whose half circle read as a curve
+  with points 0.5 to 7.25 mm from an axis its edges run 3 to 7 mm from.
 
 The world counts copies and booleans and has a switch for each failure.
 """
@@ -213,6 +220,11 @@ class Lump:
             _add(_add(_scale(self.u, xy[0]), _scale(self.v, xy[1])), _scale(self.d, h)),
         )
 
+    def flat(self, point: Vec) -> tuple[float, float]:
+        """A point's place in the profile (its height dropped)."""
+        d = _sub(point, self.origin)
+        return _dot(d, self.u), _dot(d, self.v)
+
     def placed(self, rows: list[list[float]], shift_mm: Vec) -> Lump:
         def turn(p: Vec) -> Vec:
             return tuple(sum(p[i] * rows[i][k] for i in range(3)) for k in range(3))  # type: ignore[return-value]
@@ -240,6 +252,10 @@ class Lump:
 
 
 class Curve(fb.Com):
+    """``ICurve``. Its parameter is the edge's (``curve_params`` ``edge``), or runs
+    0 to 1 over the edge (``unit``: a curve trimmed to the edge, as the live
+    probe's slot behaved), when it goes off the curve outside that range."""
+
     def __init__(self, world: World, seg: Seg, lump: Lump, h: float) -> None:
         super().__init__()
         self.world, self.seg, self.lump, self.h = world, seg, lump, h
@@ -248,7 +264,7 @@ class Curve(fb.Com):
         return self.seg.kind == "line"
 
     def IsCircle(self) -> bool:  # noqa: N802
-        return self.seg.kind in ("arc", "circle")
+        return self.seg.kind in ("arc", "circle") and not self.world.circles_as_splines
 
     @property
     def CircleParams(self) -> tuple[float, ...]:  # noqa: N802
@@ -257,25 +273,50 @@ class Curve(fb.Com):
         centre = _m(self.lump.point(self.seg.a, self.h))
         return (*centre, *self.lump.d, self.seg.r / M)
 
-    def Evaluate2(self, t: float, derivatives: int) -> tuple[float, ...]:  # noqa: N802
-        self.world.evaluations += 1
-        if self.world.evaluate_fails:
-            raise RuntimeError("Evaluate2")
-        if self.world.spans_not_angles and self.seg.kind == "arc":
-            t /= 2.0
-        return (*_m(self.lump.point(self.seg.at(t), self.h)), 0.0, 0.0, 0.0)
+    def _at(self, t: float) -> Vec:
+        return self.lump.point(self.seg.at(t), self.h)
 
-    def GetLength3(self, t0: float, t1: float) -> float:  # noqa: N802
-        if self.world.length_fails:
-            return 0.0
-        steps = 4000
-        points = [self.seg.at(t0 + (t1 - t0) * i / steps) for i in range(steps + 1)]
-        return (
-            sum(math.dist(a, b) for a, b in zip(points, points[1:], strict=False)) / M
-        )
+    def Evaluate2(self, s: float, derivatives: int) -> tuple[float, ...]:  # noqa: N802
+        world = self.world
+        world.evaluations += 1
+        if world.evaluate_fails or world.evaluations > world.evaluations_left:
+            raise RuntimeError("Evaluate2")
+        if world.spans_not_angles and self.seg.kind == "arc":
+            s /= 2.0
+        if world.curve_params != "unit":
+            return (*_m(self._at(s)), 0.0, 0.0, 0.0)
+        t0, t1 = self.seg.span
+        held = min(1.0, max(0.0, s))
+        point = self._at(t0 + held * (t1 - t0))
+        ahead = self._at(t0 + (held + (1e-6 if held < 1.0 else -1e-6)) * (t1 - t0))
+        step = _scale(_sub(ahead, point), (1 if held < 1.0 else -1) * 1e6)
+        return (*_m(_add(point, _scale(step, s - held))), 0.0, 0.0, 0.0)
+
+    def GetEndParams(self, start: Any, end: Any, closed: Any, periodic: Any) -> bool:  # noqa: N802
+        if self.world.end_params_fail:
+            return False
+        low, high = (0.0, 1.0) if self.world.curve_params == "unit" else self.seg.span
+        start.value, end.value = low, high
+        return True
+
+    def ReverseEvaluate(self, x: float, y: float, z: float) -> float:  # noqa: N802
+        if self.world.reverse_fails:
+            raise RuntimeError("ReverseEvaluate")
+        xy = self.lump.flat((x * M, y * M, z * M))
+        seg, (t0, t1) = self.seg, self.seg.span
+        if seg.kind == "line":
+            t = math.dist(seg.a, xy)
+        else:
+            t = math.atan2(
+                (xy[1] - seg.a[1]) / (seg.r2 or seg.r), (xy[0] - seg.a[0]) / seg.r
+            )
+            t = t0 + (t - t0) % TAU
+        return (t - t0) / (t1 - t0) if self.world.curve_params == "unit" else t
 
 
 class Edge(fb.Com):
+    """``IEdge``: its parameter is the profile's (an angle on a circle, a length on a line)."""
+
     def __init__(
         self, world: World, seg: Seg, lump: Lump, h: float, forward: bool
     ) -> None:
@@ -297,6 +338,44 @@ class Edge(fb.Com):
         if self.world.spans_not_angles and self.seg.kind == "arc":
             t0, t1 = 2.0 * t0, 2.0 * t1
         return (*start, *end, t0, t1, 0.0, 0.0, 0.0)
+
+    def Evaluate2(self, t: float, derivatives: int) -> tuple[float, ...]:  # noqa: N802
+        if self.world.edge_evaluate_fails:
+            raise RuntimeError("IEdge.Evaluate2")
+        self.world.edge_evaluations += 1
+        return (*_m(self.lump.point(self.seg.at(t), self.h)), 0.0, 0.0, 0.0)
+
+    def GetClosestPointOn(self, x: float, y: float, z: float) -> tuple[float, ...]:  # noqa: N802
+        world = self.world
+        world.closest += 1
+        if world.closest_fails:
+            raise RuntimeError("IEdge.GetClosestPointOn")
+        xy = self.lump.flat((x * M, y * M, z * M))
+        return (*_m(self.lump.point(self._nearest(xy), self.h)), 0.0, 0.0)
+
+    def _nearest(self, xy: tuple[float, float]) -> tuple[float, float]:
+        """The edge's point nearest ``xy`` in the profile (trimmed unless the world says not)."""
+        seg = self.seg
+        if seg.kind == "line":
+            dx, dy = seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]
+            s = ((xy[0] - seg.a[0]) * dx + (xy[1] - seg.a[1]) * dy) / (
+                dx * dx + dy * dy
+            )
+            return seg.a[0] + max(0.0, min(1.0, s)) * dx, seg.a[1] + max(
+                0.0, min(1.0, s)
+            ) * dy
+        if seg.kind == "ellipse":
+            u, v = (xy[0] - seg.a[0]) / seg.r, (xy[1] - seg.a[1]) / seg.r2
+            if abs(u * u + v * v - 1.0) <= 1e-12:
+                return xy
+            ts = [TAU * i / 3600 for i in range(3600)]
+            return min((seg.at(t) for t in ts), key=lambda p: math.dist(p, xy))
+        angle = math.atan2(xy[1] - seg.a[1], xy[0] - seg.a[0])
+        t0, t1 = seg.span
+        if seg.kind == "arc" and not self.world.closest_untrimmed:
+            if (angle - t0) % TAU > t1 - t0:
+                return min((seg.at(t0), seg.at(t1)), key=lambda p: math.dist(p, xy))
+        return seg.at(angle)
 
 
 class Loop(fb.Com):
@@ -520,8 +599,21 @@ class World:
     #: A circle's parameters aren't its angles (the sweep needs a point).
     spans_not_angles: bool = False
     evaluate_fails: bool = False
+    #: ICurve.Evaluate2 calls that may still succeed.
+    evaluations_left: int = 10**9
     circle_params_fail: bool = False
-    length_fails: bool = False
+    #: ICurve's own parameter: the edge's (edge), or 0 to 1 over it (unit).
+    curve_params: str = "edge"
+    #: Circles and arcs that IsCircle doesn't call circles.
+    circles_as_splines: bool = False
+    edge_evaluations: int = 0
+    edge_evaluate_fails: bool = False
+    #: IEdge.GetClosestPointOn calls; failing; not trimmed to an arc's ends.
+    closest: int = 0
+    closest_fails: bool = False
+    closest_untrimmed: bool = False
+    end_params_fail: bool = False
+    reverse_fails: bool = False
     curve_fails: bool = False
     outer_unread: bool = False
     area_fails: bool = False

@@ -146,18 +146,98 @@ def test_a_stepped_shaft_and_the_face_of_its_step() -> None:
     assert (thin["min_radius_mm"], thin["max_radius_mm"]) == pytest.approx((5, 5))
 
 
-def test_a_slot_of_half_circles_needs_a_point_on_each() -> None:
-    world = fs.World()
+def _slot(world: fs.World) -> fs.World:
     world.body("Slot", fs.Lump((fs.obround(8.0, 3.0),), d=(0, 0, 1), high=5.0))
+    return world
 
-    found = _cut(world, point_mm=[0, 0, 2], normal=[0, 0, 1])
 
-    assert found["net_area_mm2"] == pytest.approx(SLOT, abs=1e-6)
-    assert found["check_ok"] and found["exact"]
+def _slot_cut(world: fs.World) -> dict[str, Any]:
+    return _cut(world, point_mm=[0, 0, 2], normal=[0, 0, 1], axis=[0, 0, 1])
+
+
+def _exact_slot(found: dict[str, Any]) -> None:
+    """The slot came out exact: two lines, two half circles, 48 + 9 pi, 3 to 7 mm."""
     (loop,) = _loops(found)
-    assert loop["edges"] == {"line": 2, "arc": 2}
+    assert loop["edges"] == {"line": 2, "arc": 2} and loop["exact"] is True
+    assert loop["area_mm2"] == pytest.approx(SLOT, abs=1e-6)
     assert loop["perimeter_mm"] == pytest.approx(16 + 6 * math.pi, abs=1e-6)
-    assert world.evaluations == 2
+    assert (loop["min_radius_mm"], loop["max_radius_mm"]) == pytest.approx(
+        (3.0, 7.0), abs=1e-9
+    )
+    assert found["check_ok"] is True and found["exact"] is True
+
+
+def test_a_slot_s_half_circles_by_the_middle_on_the_edge() -> None:
+    # Both ways round a half circle have its parameter range's angle: the
+    # one whose middle IEdge.GetClosestPointOn finds on the edge is it.
+    world = _slot(fs.World())
+
+    _exact_slot(_slot_cut(world))
+    assert world.evaluations == 0 and world.closest == 4
+
+
+def test_the_live_slot_s_half_circle_that_read_as_a_curve() -> None:
+    # SOLIDWORKS 2026 SP4.1 (the live probe, 2026-12-19): a half circle read
+    # as a curve, and ICurve.Evaluate2 at GetCurveParams2's parameters gave
+    # points off it. The fake does the same: its points there miss the edge.
+    world = _slot(fs.World(curve_params="unit", circles_as_splines=True))
+    half = fs.obround(8.0, 3.0).segs[3]
+    edge = fs.Edge(world, half, world.bodies[0].lumps[0], 2.0, True)
+    t0, t1 = edge.GetCurveParams2()[6:8]
+    off = cs._point(Harness(world), edge.GetCurve(), "ICurve", (t0 + t1) / 2)
+    assert off is not None and abs(math.dist(off[:2], (-4.0, 0.0)) - 3.0) > 1.0
+    world.evaluations = 0
+
+    _exact_slot(_slot_cut(world))
+
+
+@pytest.mark.parametrize(
+    ("switches", "read_by"),
+    [
+        ({"closest_untrimmed": True}, "edge"),
+        ({"closest_fails": True}, "curve"),
+        ({"circles_as_splines": True, "edge_evaluate_fails": True}, "end_params"),
+        (
+            {
+                "circles_as_splines": True,
+                "edge_evaluate_fails": True,
+                "end_params_fail": True,
+            },
+            "reverse",
+        ),
+    ],
+)
+def test_a_half_circle_by_the_first_way_of_reading_it_that_follows_it(
+    switches: dict[str, Any], read_by: str
+) -> None:
+    curve_params = "edge" if read_by == "curve" else "unit"
+    world = _slot(fs.World(curve_params=curve_params, **switches))
+
+    _exact_slot(_slot_cut(world))
+    assert (world.edge_evaluations > 0) is (read_by == "edge")
+
+
+def test_a_curved_edge_no_way_of_reading_follows_is_an_error() -> None:
+    world = _slot(
+        fs.World(
+            curve_params="unit",
+            circles_as_splines=True,
+            edge_evaluate_fails=True,
+            end_params_fail=True,
+            reverse_fails=True,
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="neither ICurve.Evaluate2 nor"):
+        _slot_cut(world)
+
+
+def test_a_curve_whose_points_stop_coming_is_an_error() -> None:
+    world = fs.World(evaluations_left=10)
+    world.body("Oval", fs.Lump((fs.Ring((fs.ellipse((0, 0), 6, 2),)),), high=10.0))
+
+    with pytest.raises(RuntimeError, match="could not be read \\(Evaluate2\\)"):
+        _cut(world, point_mm=[0, 5, 0], normal=[0, 1, 0])
 
 
 def test_quarter_arcs_need_no_point() -> None:
@@ -181,17 +261,13 @@ def test_quarter_arcs_need_no_point() -> None:
 
     assert found["net_area_mm2"] == pytest.approx(s * s - (4 - math.pi) * r * r)
     assert found["check_ok"] and found["exact"]
-    assert world.evaluations == 0
+    assert world.evaluations == 0 and world.closest == 0
 
 
-def test_arc_parameters_that_aren_t_angles_fall_back_to_a_point() -> None:
-    world = fs.World(spans_not_angles=True)
-    world.body("Slot", fs.Lump((fs.obround(8.0, 3.0),), d=(0, 0, 1), high=5.0))
+def test_arc_parameters_that_aren_t_angles() -> None:
+    world = _slot(fs.World(spans_not_angles=True))
 
-    found = _cut(world, point_mm=[0, 0, 2], normal=[0, 0, 1])
-
-    assert found["net_area_mm2"] == pytest.approx(SLOT, abs=1e-6)
-    assert found["check_ok"] and found["exact"]
+    _exact_slot(_slot_cut(world))
 
 
 def test_an_ellipse_comes_from_points_and_says_so() -> None:
@@ -209,52 +285,63 @@ def test_an_ellipse_comes_from_points_and_says_so() -> None:
     assert (loop["min_radius_mm"], loop["max_radius_mm"]) == pytest.approx(
         (2.0, 6.0), rel=1e-6
     )
-    assert world.evaluations == cs.CURVE_SAMPLES + 1
+    # Ramanujan's second approximation, good to about 1e-9 here.
+    h = ((6.0 - 2.0) / (6.0 + 2.0)) ** 2
+    perimeter = math.pi * 8.0 * (1 + 3 * h / (10 + math.sqrt(4 - 3 * h)))
+    assert loop["perimeter_mm"] == pytest.approx(perimeter, rel=1e-6)
+    # Three to check the way of reading it, then every point.
+    assert world.evaluations == cs.CURVE_SAMPLES + 4
 
 
-def test_without_a_circle_s_params_its_points_do() -> None:
+def test_loops_from_points_and_solidworks_area_need_only_agree_to_a_thousandth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = fs.World()
+    world.body("Oval", fs.Lump((fs.Ring((fs.ellipse((0, 0), 6, 2),)),), high=10.0))
+    exact = 12 * math.pi / 1e6
+
+    def area(close: float) -> Any:
+        return lambda self: exact * close
+
+    monkeypatch.setattr(fs.Face, "GetArea", area(1 - 3.4e-4))
+    near = _cut(world, point_mm=[0, 5, 0], normal=[0, 1, 0])
+    monkeypatch.setattr(fs.Face, "GetArea", area(1 - 2e-3))
+    far = _cut(world, point_mm=[0, 5, 0], normal=[0, 1, 0])
+
+    # The live oblique tube: SolidWorks' area 3.4e-4 off, the loops 2e-7.
+    assert near["check_ok"] is True and far["check_ok"] is False
+    assert near["loops_net_mm2"] == pytest.approx(12 * math.pi, rel=1e-6)
+
+
+@pytest.mark.parametrize("shuffle", [True, False])
+def test_without_a_circle_s_params_its_points_make_the_circle(shuffle: bool) -> None:
     world = _tube()
     world.circle_params_fail = True
+    world.shuffle = shuffle
 
-    found = _cut(world, plane="Section A")
+    found = _cut(world, plane="Section A", axis=[0, 1, 0])
 
     assert found["net_area_mm2"] == pytest.approx(ANNULUS, abs=1e-6)
-    outer = _loops(found)[0]
-    assert outer["edges"] == {"curve": 1} and found["exact"] is False
-    assert outer["area_mm2"] == pytest.approx(100 * math.pi, rel=1e-6)
+    outer, bore = _loops(found)
+    assert outer["edges"] == {"arc": 1} and found["exact"] is True
+    assert outer["area_mm2"] == pytest.approx(100 * math.pi, abs=1e-6)
+    assert (bore["min_radius_mm"], bore["max_radius_mm"]) == pytest.approx((6, 6))
     assert found["check_ok"] is True
 
 
-def test_half_circles_read_backwards_as_points_join_up() -> None:
+def test_half_circles_read_backwards_as_points_make_the_slot() -> None:
     # Without CircleParams each half circle is read as points from its
-    # parameters' start; the edge runs the other way, so they are turned.
-    world = fs.World(circle_params_fail=True, shuffle=False)
-    world.body("Slot", fs.Lump((fs.obround(8.0, 3.0),), d=(0, 0, 1), high=5.0))
+    # parameters' start; the edge runs the other way, so they are turned,
+    # then found to lie on one circle each.
+    world = _slot(fs.World(circle_params_fail=True, shuffle=False))
 
-    found = _cut(world, point_mm=[0, 0, 2], normal=[0, 0, 1])
-
-    (loop,) = _loops(found)
-    assert loop["edges"] == {"line": 2, "curve": 2} and loop["exact"] is False
-    assert loop["area_mm2"] == pytest.approx(SLOT, rel=1e-7)
-    assert loop["perimeter_mm"] == pytest.approx(16 + 6 * math.pi, rel=1e-6)
-    assert found["check_ok"] is True
+    _exact_slot(_slot_cut(world))
 
 
 def test_numbers_that_aren_t_are_none() -> None:
     assert cs._numbers(("a", "b", "c"), 3) is None
     assert cs._numbers((1, 2), 3) is None
     assert cs._numbers((1, 2, 3), 3) == [1.0, 2.0, 3.0]
-
-
-def test_without_solidworks_length_a_curve_s_points_give_it() -> None:
-    world = fs.World(length_fails=True)
-    world.body("Oval", fs.Lump((fs.Ring((fs.ellipse((0, 0), 6, 2),)),), high=10.0))
-
-    found = _cut(world, point_mm=[0, 5, 0], normal=[0, 1, 0])
-
-    h = ((6.0 - 2.0) / (6.0 + 2.0)) ** 2
-    perimeter = math.pi * 8.0 * (1 + 3 * h / (10 + math.sqrt(4 - 3 * h)))
-    assert _loops(found)[0]["perimeter_mm"] == pytest.approx(perimeter, rel=1e-6)
 
 
 def test_without_solidworks_area_the_loops_give_it() -> None:
@@ -358,12 +445,10 @@ def test_a_read_that_fails_is_an_error(setup: Any, fragment: str) -> None:
         _cut(world, plane="Section A")
 
 
-def test_a_half_circle_without_points_is_an_error() -> None:
-    world = fs.World(evaluate_fails=True)
-    world.body("Slot", fs.Lump((fs.obround(8.0, 3.0),), d=(0, 0, 1), high=5.0))
+def test_a_half_circle_needs_no_point_read_off_it() -> None:
+    world = _slot(fs.World(evaluate_fails=True, edge_evaluate_fails=True))
 
-    with pytest.raises(RuntimeError, match="ICurve.Evaluate2"):
-        _cut(world, point_mm=[0, 0, 2], normal=[0, 0, 1])
+    _exact_slot(_slot_cut(world))
 
 
 def test_a_loop_with_no_edges_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:

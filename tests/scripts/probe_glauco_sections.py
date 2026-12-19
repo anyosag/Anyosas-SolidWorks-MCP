@@ -8,9 +8,9 @@ the cube on one side of the plane (``CreateBodyFromBox3``) and its
 intersection with copies of the bodies (``Operations2``), which faces of
 what is left lie on the plane (``IFace2.Normal``, ``GetClosestPointOn``),
 ``IFace2.GetArea`` and ``GetLoops``, ``ILoop2.IsOuter`` and ``GetEdges``,
-``IEdge.GetCurveParams2`` (an arc's parameter range is its angle), and
-``ICurve.CircleParams`` and ``Evaluate2`` (a point at a half circle's
-middle, and points along an ellipse).
+``IEdge.GetCurveParams2`` (an arc's parameter range is its angle),
+``ICurve.CircleParams``, ``IEdge.GetClosestPointOn`` (which way a half
+circle runs) and ``Evaluate2`` (points along an ellipse).
 
 Checks, in order (``--only`` takes these names, comma-separated):
 
@@ -21,9 +21,10 @@ Checks, in order (``--only`` takes these names, comma-separated):
     the normal -Y, and by Top Plane, which the tube rests on (its base).
     A plane at Y 40 with the normal +Y touches it from the other side:
     nothing. A plane through (0, 20, 0) square to [0, 1, 1] cuts two
-    ellipses, 201.062 x sqrt 2 = 284.347 mm2 (``exact: false``, the loops
-    within 1e-4 of SolidWorks' area). The part's features and volume are
-    the same afterwards.
+    ellipses, 201.062 x sqrt 2 = 284.345 mm2: the loops, read from points
+    (``exact: false``), within 1e-5 of it; SolidWorks' own area within 0.1%
+    (it was 3.4e-4 off on the first run). The part's features and volume
+    are the same afterwards.
 ``shaft``
     A stepped shaft revolved about Y: radius 10 for Y 0 to 20, 5 for 20 to
     50. At Y 10 one circle of 100 pi mm2, radii 10; at Y 35 one of 25 pi;
@@ -33,9 +34,17 @@ Checks, in order (``--only`` takes these names, comma-separated):
     On Front, each extruded 5 mm both ways: a slot (half circles r 3 with
     8 mm between their centres: 48 + 9 pi = 76.274 mm2) and, apart from it,
     a circular segment (an arc of 120 degrees r 10 about (20, 0) and its
-    chord: 61.418 mm2). Front Plane cuts two regions: the half circles need a
-    point at their middle (``Evaluate2``), the 120 degree arc its parameter
-    range; 3 to 7 and 25 to 30 mm from the Z axis.
+    chord: 61.418 mm2). Front Plane cuts two regions: a half circle's way
+    round is the one whose middle ``IEdge.GetClosestPointOn`` finds on it,
+    the 120 degree arc's its parameter range; 3 to 7 and 25 to 30 mm from
+    the Z axis. On the first run (2026-12-19) one half circle read as a
+    curve and ``ICurve.Evaluate2`` at ``GetCurveParams2``'s parameters gave
+    points off it (area 47.85, 0.51 to 7.25 mm from the axis). Live, the
+    check also records each section edge's raw reads (``edge_reads``): its
+    kind, its parameters, which middle is on it, and whether each way of
+    reading points along it (``ICurve.Evaluate2`` and ``IEdge.Evaluate2``
+    at ``GetCurveParams2``'s range, the curve's ``GetEndParams`` and
+    ``ReverseEvaluate``) follows it.
 ``assembly``
     The tube and a pin of radius 5.9 (Y -5 to 45) inserted at (100, 0, 0).
     Cut at Y 20, the axis Y through (100, 0, 0): the annulus and the pin's
@@ -114,9 +123,12 @@ SLOT_MM2 = 48.0 + 9.0 * math.pi
 #: The segment: an arc r 10 about (20, 0) from -60 to 60 degrees, and its chord.
 SEGMENT_HALF_CHORD = 10.0 * math.sin(math.radians(60.0))
 SEGMENT_MM2 = 50.0 * (2.0 * math.pi / 3.0 - math.sin(2.0 * math.pi / 3.0))
-#: How close (share) an exact answer must come; and one read from points.
+#: How close (share) an exact answer must come; one read from points (the
+#: first live run's ellipses came within 2e-7); and SolidWorks' own area of
+#: a face bounded by ellipses (3.4e-4 off on that run).
 EXACT = 1e-6
-FROM_POINTS = 1e-4
+FROM_POINTS = 1e-5
+AGREE = 1e-3
 
 
 def _relative(a: Any, b: float, share: float = EXACT) -> bool:
@@ -251,15 +263,24 @@ async def check_tube(p: Any, r: Any) -> None:
     oblique = await section(
         p, r, "oblique", {"point_mm": [0, 20, 0], "normal": [0, 1, 1]}
     )
+    slanted = TUBE_MM2 * math.sqrt(2.0)
     r.expect(
-        "a plane square to [0, 1, 1]: the annulus times sqrt 2 (SolidWorks' area)",
-        _relative(oblique.get("net_area_mm2"), TUBE_MM2 * math.sqrt(2.0)),
+        "a plane square to [0, 1, 1]: the loops give the annulus times sqrt 2",
+        _relative(oblique.get("loops_net_mm2"), slanted, FROM_POINTS),
+        oblique.get("loops_net_mm2"),
+        round(slanted, 6),
+    )
+    # SolidWorks' own area of a face bounded by ellipses was 3.4e-4 off on
+    # the first live run (284.246429 for 284.344508): only within 0.1%.
+    r.expect(
+        "SolidWorks' area of it (net_area_mm2) within 0.1% of the annulus times sqrt 2",
+        _relative(oblique.get("net_area_mm2"), slanted, AGREE),
         oblique.get("net_area_mm2"),
-        round(TUBE_MM2 * math.sqrt(2.0), 6),
+        round(slanted, 6),
     )
     ellipses = _loops(oblique)
     r.expect(
-        "two ellipses read from points, close to pi a b each",
+        "two ellipses read from points, pi a b each",
         len(ellipses) == 2
         and oblique.get("exact") is False
         and _relative(
@@ -271,7 +292,7 @@ async def check_tube(p: Any, r: Any) -> None:
         [(loop.get("area_mm2"), loop.get("edges")) for loop in ellipses],
     )
     r.expect(
-        "their loops within 1e-4 of SolidWorks' area (check_ok)",
+        "the loops and SolidWorks' area within 0.1% (check_ok)",
         oblique.get("check_ok") is True,
         oblique.get("check_mm2"),
     )
@@ -433,6 +454,134 @@ async def check_arcs(p: Any, r: Any) -> None:
         data.get("exact") is True and data.get("check_ok") is True,
         (data.get("exact"), data.get("check_mm2")),
     )
+    if p.live:
+        # For the record: what each way of reading the section's edges gives
+        # (the first live run's half circle read as a curve whose points at
+        # GetCurveParams2's parameters missed it).
+        reads = p.raw("edge_reads", lambda: edge_reads(p.adapter, "Front Plane"))
+        r.measure("edge_reads", reads)
+        for k, row in enumerate(reads):
+            ways = ", ".join(
+                f"{label} {'follows' if value.get('follows') else 'misses'}"
+                for label, value in row.items()
+                if isinstance(value, dict) and "follows" in value
+            )
+            r.note(
+                f"edge {k}: IsCircle {row.get('is_circle')}, read as "
+                f"{row.get('read_as')}; middles on it {row.get('middles_on_edge')}; "
+                f"{ways}"
+            )
+
+
+# ---- what the edges read (live only) ------------------------------------------------
+
+
+def edge_reads(adapter: Any, plane: str) -> list[dict[str, Any]]:
+    """Every edge of the section by ``plane``: each way of reading it, raw."""
+    from solidworks_mcp.adapters.solidworks import bodies, plane_volume
+    from solidworks_mcp.adapters.solidworks.com_utils import as_list
+    from solidworks_mcp.adapters.solidworks.raw_dispatch import call
+
+    model = adapter.currentModel
+    origin, normal, _name = plane_volume.named_plane(adapter, model, plane)
+    flat = section_geometry.Plane.through([c * 1000.0 for c in origin], normal)
+    solids = cross_section.part_solids(adapter, model, None)
+    boxes = [s.box_m for s in solids if s.box_m]
+    union = [min(b[k] for b in boxes) for k in range(3)] + [
+        max(b[k + 3] for b in boxes) for k in range(3)
+    ]
+    size, foot = plane_volume.cube_size_m(union, origin, normal)
+    cube = plane_volume.half_space(
+        adapter,
+        plane_volume._modeler(adapter),
+        bodies._math_utility(adapter),
+        foot,
+        normal,
+        1.0,
+        size,
+    )
+    rows = []
+    for solid in solids:
+        pieces, _code, _error = bodies.boolean(
+            adapter,
+            solid.copy(),
+            bodies.temp_copy(adapter, cube),
+            bodies.BODY_INTERSECT,
+        )
+        for piece in pieces:
+            for face in cross_section.section_faces(adapter, piece, origin, normal):
+                for loop in as_list(call(face, "IFace2", "GetLoops")):
+                    for edge in as_list(call(loop, "ILoop2", "GetEdges")):
+                        rows.append(_edge_row(adapter, edge, flat))
+    return rows
+
+
+def _edge_row(adapter: Any, edge: Any, flat: Any) -> dict[str, Any]:
+    """One edge's raw reads: its kind, parameters, circle, and each way of reading points."""
+    from solidworks_mcp.adapters.solidworks.raw_dispatch import call
+
+    cs = cross_section
+    row: dict[str, Any] = {}
+
+    def read(label: str, fn: Any) -> Any:
+        try:
+            value = fn()
+        except Exception as exc:  # noqa: BLE001 - a probe records what failed
+            row[label] = f"{type(exc).__name__}: {exc}"
+            return None
+        row[label] = list(value) if isinstance(value, tuple) else value
+        return value
+
+    curve = call(edge, "IEdge", "GetCurve")
+    params = [float(v) for v in call(edge, "IEdge", "GetCurveParams2")]
+    row["params"] = params
+    read("is_line", lambda: call(curve, "ICurve", "IsLine"))
+    read("is_circle", lambda: call(curve, "ICurve", "IsCircle"))
+    held = read("circle_params", lambda: call(curve, "ICurve", "CircleParams"))
+    ends = (cs._mm(params[0:3]), cs._mm(params[3:6]))
+    t0, t1 = params[6], params[7]
+    ways = {
+        "ICurve.Evaluate2 at GetCurveParams2": ("ICurve", curve, (t0, t1)),
+        "IEdge.Evaluate2 at GetCurveParams2": ("IEdge", edge, (t0, t1)),
+        "ICurve.Evaluate2 at GetEndParams": (
+            "ICurve",
+            curve,
+            read("GetEndParams", lambda: cs._end_params(adapter, curve)),
+        ),
+        "ICurve.Evaluate2 at ReverseEvaluate": (
+            "ICurve",
+            curve,
+            read("ReverseEvaluate", lambda: cs._reverse_params(adapter, curve, ends)),
+        ),
+    }
+    for label, (interface, handle, span) in ways.items():
+        if not span:
+            continue
+        a, b = span
+        points = [
+            cs._point(adapter, handle, interface, a + (b - a) * share)
+            for share in (0.0, 0.5, 1.0)
+        ]
+        follows = None not in points and (
+            min(
+                max(math.dist(points[0], ends[0]), math.dist(points[2], ends[1])),
+                max(math.dist(points[0], ends[1]), math.dist(points[2], ends[0])),
+            )
+            <= cs._ON_EDGE_MM
+            and cs._on_edge(adapter, edge, points[1]) is not False
+        )
+        row[label] = {"points_mm": points, "follows": follows}
+    if isinstance(held, tuple | list) and len(held) >= 7:
+        center = flat.flat(cs._mm(held[0:3]))
+        candidates = section_geometry.middles(
+            center, abs(float(held[6])) * 1000.0, flat.flat(ends[0]), flat.flat(ends[1])
+        )
+        row["middles_on_edge"] = [
+            cs._on_edge(adapter, edge, flat.solid(m)) for m in candidates
+        ]
+    piece, exact = cs.read_edge(adapter, edge, flat)
+    row["read_as"] = f"{piece.kind} (exact {exact})"
+    return row
 
 
 # ---- assembly ----------------------------------------------------------------------
@@ -582,7 +731,17 @@ CHECKS: dict[str, Any] = {
 MEMBERS = (
     (cross_section, "cross_section"),
     (cross_section, "CURVE_SAMPLES"),
+    (cross_section, "part_solids"),
+    (cross_section, "section_faces"),
+    (cross_section, "read_edge"),
+    (cross_section, "_point"),
+    (cross_section, "_on_edge"),
+    (cross_section, "_end_params"),
+    (cross_section, "_reverse_params"),
+    (cross_section, "_mm"),
+    (cross_section, "_ON_EDGE_MM"),
     (section_geometry, "arc_sweep"),
+    (section_geometry, "middles"),
     (section_geometry, "measure_loop"),
 )
 
@@ -597,8 +756,8 @@ COM_MEMBERS = {
     ),
     "IFace2": ("GetArea", "GetLoops", "GetClosestPointOn"),
     "ILoop2": ("IsOuter", "GetEdges"),
-    "IEdge": ("GetCurve", "GetCurveParams2"),
-    "ICurve": ("IsLine", "IsCircle", "Evaluate2", "GetLength3"),
+    "IEdge": ("GetCurve", "GetCurveParams2", "Evaluate2", "GetClosestPointOn"),
+    "ICurve": ("IsLine", "IsCircle", "Evaluate2", "GetEndParams", "ReverseEvaluate"),
 }
 
 GLAUCO_SECTIONS = speed.ProbeKind(

@@ -24,13 +24,21 @@ the section from SolidWorks' own geometry, on temporary bodies only:
   parameter range). A line (``ICurve.IsLine``) by its ends. A circle
   (``IsCircle``, ``CircleParams``: centre, axis, radius) by its centre,
   radius and ends, the way round being the one whose angle is the parameter
-  range (a circle's parameter is its angle); for a half circle, the way
-  through the point at the middle parameter (``ICurve.Evaluate2``). Any
-  other curve by points at even parameters (``Evaluate2``) and its length
-  (``ICurve.GetLength3``).
+  range (a circle's parameter is its angle: the live probe's 120 degree arc
+  came out exact). Both ways of a half circle are; there the way whose
+  middle ``IEdge.GetClosestPointOn`` finds on the edge. Any other edge by
+  points along it (``Evaluate2``), from the first way of reading them whose
+  ends are the edge's and whose middle is on it (``_reader``): the live
+  probe's slot had a half circle that read as a curve, and
+  ``ICurve.Evaluate2`` at ``GetCurveParams2``'s parameters gave points off
+  it. Points that all lie on one circle make that circle, exactly
+  (``section_geometry.as_arc``).
 
 ``section_geometry`` measures the loops; the reply compares their areas with
-SolidWorks' face areas (``check_mm2``). A body that touches the plane from
+SolidWorks' face areas (``check_mm2``). Those are exact for faces bounded by
+lines and arcs; for the ellipses of an oblique cut through a tube SolidWorks'
+area was 3.4e-4 off and the loops' 2e-7, so loops read from points need only
+agree to 0.1% (``check_ok``). A body that touches the plane from
 the normal's side counts with the face it rests on; one that touches it
 from the other side doesn't. Bodies that overlap each count their own
 section, so their shared area counts twice in ``net_area_mm2``.
@@ -44,7 +52,7 @@ scratch parts with known sections.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -69,13 +77,16 @@ from .section_geometry import (
     LoopFacts,
     Piece,
     Plane,
+    Vec,
     arc,
     arc_sweep,
+    as_arc,
     circle,
     crosses,
     curve,
     line,
     measure_loop,
+    middles,
     nest,
 )
 
@@ -90,6 +101,15 @@ _PARALLEL = 1.0 - 1e-7
 _ON_PLANE_M = 1e-7
 #: Ends closer than this (mm) make an edge closed (a whole circle).
 _CLOSED_MM = 1e-6
+#: How far (mm) a point read off an edge may lie from where it belongs (on
+#: the edge, at its ends) and still be trusted.
+_ON_EDGE_MM = 1e-4
+#: How far apart (a share of the net area) the loops and SolidWorks' face
+#: areas may be: exact loops; loops with edges read from points. SolidWorks'
+#: own area of a face bounded by ellipses was 3.4e-4 off (the oblique tube
+#: of the live probe, 2026-12-19), the loops 2e-7.
+_AGREE_EXACT = 1e-7
+_AGREE_FROM_POINTS = 1e-3
 #: ``swBodyOperationError_e`` codes of an intersection that leaves nothing:
 #: no error, no intersection, disjoint bodies, an empty result.
 _NOTHING_LEFT = frozenset({0, 1067, 5, 6})
@@ -245,7 +265,7 @@ def section_reply(
         )
     exact = all(f.exact for f in facts)
     check = from_loops - net
-    tolerance = max(1e-6, (1e-7 if exact else 1e-4) * abs(net))
+    tolerance = max(1e-6, (_AGREE_EXACT if exact else _AGREE_FROM_POINTS) * abs(net))
     data: dict[str, Any] = {
         "plane": plane_info,
         "axis": None
@@ -282,67 +302,213 @@ def _is(adapter: Any, curve_handle: Any, name: str) -> bool:
     return bool(_attempt(adapter, lambda: call(curve_handle, "ICurve", name), False))
 
 
-def _point(
-    adapter: Any, curve_handle: Any, t: float
-) -> tuple[float, float, float] | None:
-    """``ICurve.Evaluate2(t, 0)``: the curve's point at ``t``, mm."""
+def _point(adapter: Any, handle: Any, interface: str, t: float) -> Vec | None:
+    """``Evaluate2(t, 0)`` of an ``ICurve`` or an ``IEdge``: its point at ``t``, mm."""
     values = _numbers(
-        _attempt(
-            adapter, lambda: call(curve_handle, "ICurve", "Evaluate2", float(t), 0)
-        ),
+        _attempt(adapter, lambda: call(handle, interface, "Evaluate2", float(t), 0)),
         3,
     )
     return None if values is None else _mm(values[:3])
 
 
-def _sampled(
+def _on_edge(adapter: Any, edge: Any, point: Vec) -> bool | None:
+    """Whether ``point`` (mm) lies on the edge (``IEdge.GetClosestPointOn``); None when unread."""
+    x, y, z = (c / 1000.0 for c in point)
+    near = _numbers(
+        _attempt(adapter, lambda: call(edge, "IEdge", "GetClosestPointOn", x, y, z)), 3
+    )
+    if near is None:
+        return None
+    return math.dist(_mm(near[:3]), point) <= _ON_EDGE_MM
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _end_params(adapter: Any, curve_handle: Any) -> tuple[float, float] | None:
+    """``ICurve.GetEndParams``: the curve's own parameters at its ends, or None."""
+    from .io import _byref_bool, _byref_double
+
+    start, end = _byref_double(), _byref_double()
+    found = _attempt(
+        adapter,
+        lambda: call(
+            curve_handle,
+            "ICurve",
+            "GetEndParams",
+            start,
+            end,
+            _byref_bool(),
+            _byref_bool(),
+        ),
+    )
+    values = [getattr(v, "value", None) for v in (start, end)]
+    if not found or not all(_number(v) for v in values) or values[0] == values[1]:
+        return None
+    return float(values[0]), float(values[1])
+
+
+def _reverse_params(
+    adapter: Any, curve_handle: Any, ends: tuple[Vec, Vec]
+) -> tuple[float, float] | None:
+    """``ICurve.ReverseEvaluate`` at the edge's ends: the curve's parameters there, or None."""
+    found = []
+    for point in ends:
+        at = [c / 1000.0 for c in point]
+        t = _attempt(
+            adapter,
+            lambda at=at: call(curve_handle, "ICurve", "ReverseEvaluate", *at),
+        )
+        if not _number(t):
+            return None
+        found.append(float(t))
+    return (found[0], found[1]) if found[0] != found[1] else None
+
+
+#: A way to read a point a share (0 to 1) of the way along an edge, mm.
+Reader = Callable[[float], Vec | None]
+
+
+def _readers(
     adapter: Any,
+    edge: Any,
     curve_handle: Any,
-    plane: Plane,
-    ends: tuple[tuple[float, float], tuple[float, float]],
     t0: float,
     t1: float,
-) -> Piece:
-    """A curve by points at even parameters from ``t0`` to ``t1``; SolidWorks' ends kept.
+    ends: tuple[Vec, Vec],
+) -> Iterator[Reader]:
+    """Ways to read points along the edge, the likeliest first.
+
+    ``GetCurveParams2``'s range on the curve (``ICurve.Evaluate2``) and on
+    the edge (``IEdge.Evaluate2``); the curve's own range
+    (``ICurve.GetEndParams``), and the curve's parameters at the edge's ends
+    (``ICurve.ReverseEvaluate``), each on the curve.
+    """
+
+    def along(handle: Any, interface: str, a: float, b: float) -> Reader:
+        return lambda share: _point(adapter, handle, interface, a + (b - a) * share)
+
+    yield along(curve_handle, "ICurve", t0, t1)
+    yield along(edge, "IEdge", t0, t1)
+    for span in (
+        lambda: _end_params(adapter, curve_handle),
+        lambda: _reverse_params(adapter, curve_handle, ends),
+    ):
+        found = span()
+        if found is not None:
+            yield along(curve_handle, "ICurve", *found)
+
+
+def _reader(
+    adapter: Any,
+    edge: Any,
+    curve_handle: Any,
+    t0: float,
+    t1: float,
+    ends: tuple[Vec, Vec],
+) -> Reader | None:
+    """The first way whose two ends are the edge's ends and whose middle lies on the edge.
+
+    On SOLIDWORKS 2026 SP4.1 a half circle of a slot's section read as a curve,
+    and ``ICurve.Evaluate2`` at ``GetCurveParams2``'s parameters gave points
+    off it (0.5 to 7.25 mm from the slot's axis, where its edges run 3 to 7):
+    a parameter range is checked before it is trusted.
+    """
+    start, end = ends
+    for at in _readers(adapter, edge, curve_handle, t0, t1, ends):
+        limits.check("finding how to read a curved edge")
+        first, middle, last = at(0.0), at(0.5), at(1.0)
+        if first is None or middle is None or last is None:
+            continue
+        apart = min(
+            max(math.dist(first, start), math.dist(last, end)),
+            max(math.dist(first, end), math.dist(last, start)),
+        )
+        if apart > _ON_EDGE_MM or _on_edge(adapter, edge, middle) is False:
+            continue
+        return at
+    return None
+
+
+def _side(
+    adapter: Any,
+    edge: Any,
+    plane: Plane,
+    center: tuple[float, float],
+    radius: float,
+    ends: tuple[tuple[float, float], tuple[float, float]],
+) -> float | None:
+    """An arc's sweep from which of the two arcs' middles lies on the edge, or None.
+
+    ``IEdge.GetClosestPointOn`` from each middle: the edge's own middle is on
+    it; the other arc's is not (its nearest point is an end). Only one may
+    be.
+    """
+    start, end = ends
+    candidates = middles(center, radius, start, end)
+    found = [_on_edge(adapter, edge, plane.solid(m)) for m in candidates]
+    if found.count(True) != 1 or None in found:
+        return None
+    return arc_sweep(center, start, end, None, candidates[found.index(True)])
+
+
+def _sampled(
+    adapter: Any,
+    edge: Any,
+    curve_handle: Any,
+    plane: Plane,
+    ends: tuple[Vec, Vec],
+    t0: float,
+    t1: float,
+) -> tuple[Piece, bool]:
+    """An edge by points along it, SolidWorks' ends kept; an arc when they lie on one circle.
 
     Raises:
-        RuntimeError: A point could not be read.
+        RuntimeError: No way of reading points follows the edge.
     """
+    at = _reader(adapter, edge, curve_handle, t0, t1, ends)
+    if at is None:
+        raise RuntimeError(
+            "Points along a curved edge of the section could not be read: neither "
+            "ICurve.Evaluate2 nor IEdge.Evaluate2 at its parameters, nor the "
+            "curve's own (GetEndParams, ReverseEvaluate), reached its ends."
+        )
     points = []
     for i in range(CURVE_SAMPLES + 1):
         limits.check("reading points along a curved edge")
-        at = _point(adapter, curve_handle, t0 + (t1 - t0) * i / CURVE_SAMPLES)
-        if at is None:
+        point = at(i / CURVE_SAMPLES)
+        if point is None:
             raise RuntimeError(
                 "Points along a curved edge of the section could not be read "
-                "(ICurve.Evaluate2)."
+                "(Evaluate2)."
             )
-        points.append(plane.flat(at))
-    start, end = ends
+        points.append(plane.flat(point))
+    start, end = plane.flat(ends[0]), plane.flat(ends[1])
     if math.dist(points[0], start) + math.dist(points[-1], end) > math.dist(
         points[0], end
     ) + math.dist(points[-1], start):
         start, end = end, start
     points[0], points[-1] = start, end
-    length = _attempt(
-        adapter,
-        lambda: call(curve_handle, "ICurve", "GetLength3", float(t0), float(t1)),
-    )
-    known = (
-        float(length) * 1000.0
-        if isinstance(length, int | float)
-        and not isinstance(length, bool)
-        and length > 0
-        else None
-    )
-    return curve(points, known)
+    round_piece = as_arc(points)
+    if round_piece is not None:
+        return round_piece, True
+    return curve(points), False
 
 
 def read_edge(adapter: Any, edge: Any, plane: Plane) -> tuple[Piece, bool]:
     """One edge of a section loop as a :class:`Piece`, and whether it was read exactly.
 
+    A circle's way round from its start to its end: the one whose angle is
+    the parameter range; for a half circle (both are), the one whose middle
+    lies on the edge (:func:`_side`); failing that, the one through a
+    point read at the middle of the edge (:func:`_reader`). Anything else,
+    or a circle none of those settles, is read by points
+    (:func:`_sampled`).
+
     Raises:
-        RuntimeError: Its curve or parameters could not be read.
+        RuntimeError: Its curve or parameters could not be read, or no
+            points along it could.
     """
     curve_handle = _attempt(adapter, lambda: call(edge, "IEdge", "GetCurve"))
     params = _numbers(
@@ -353,7 +519,8 @@ def read_edge(adapter: Any, edge: Any, plane: Plane) -> tuple[Piece, bool]:
             "An edge of the section could not be read (IEdge.GetCurve, "
             "GetCurveParams2)."
         )
-    start, end = plane.flat(_mm(params[0:3])), plane.flat(_mm(params[3:6]))
+    ends = (_mm(params[0:3]), _mm(params[3:6]))
+    start, end = plane.flat(ends[0]), plane.flat(ends[1])
     t0, t1 = params[6], params[7]
     if _is(adapter, curve_handle, "IsLine"):
         return line(start, end), True
@@ -370,12 +537,17 @@ def read_edge(adapter: Any, edge: Any, plane: Plane) -> tuple[Piece, bool]:
                 center, start, end, span if 0.0 < span <= 2 * math.pi + 1e-9 else None
             )
             if sweep is None:
-                middle = _point(adapter, curve_handle, (t0 + t1) / 2.0)
+                sweep = _side(adapter, edge, plane, center, radius, (start, end))
+            if sweep is None:
+                at = _reader(adapter, edge, curve_handle, t0, t1, ends)
+                middle = at(0.5) if at is not None else None
                 if middle is not None:
-                    sweep = arc_sweep(center, start, end, None, plane.flat(middle))
+                    flat = plane.flat(middle)
+                    if abs(math.dist(flat, center) - radius) <= _ON_EDGE_MM:
+                        sweep = arc_sweep(center, start, end, None, flat)
             if sweep is not None:
                 return arc(center, radius, start, end, sweep), True
-    return _sampled(adapter, curve_handle, plane, (start, end), t0, t1), False
+    return _sampled(adapter, edge, curve_handle, plane, ends, t0, t1)
 
 
 def read_region(adapter: Any, body: str, face: Any, plane: Plane) -> Region:

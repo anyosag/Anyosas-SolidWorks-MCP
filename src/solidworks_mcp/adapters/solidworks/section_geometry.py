@@ -24,7 +24,8 @@ Lines and arcs are measured exactly:
 A curve is the polygon through its points: its area and length are
 Richardson-extrapolated from every point and every other point (an error of
 order ``h^4`` on a smooth curve), its extremes fitted by a parabola through
-the best point and its neighbours, and its loop is ``exact: false``.
+the best point and its neighbours, and its loop is ``exact: false``; unless
+every point lies on one circle (:func:`as_arc`), when it is that arc.
 
 :func:`box_section` is the exact polygon a plane cuts from a box: the mock
 adapter's bodies are boxes.
@@ -47,6 +48,8 @@ JOIN_MM = 1e-3
 #: How close (radians) a circle's sweep must come to SolidWorks' parameter
 #: range, and how far apart the two ways round must be, to pick one.
 SPAN_RAD = 1e-6
+#: How far from a circle (a share of its radius) points may lie and still be on it.
+ON_CIRCLE = 1e-7
 #: Two loops' areas closer than this share (or 1e-9 mm2) can't nest.
 _SAME_AREA = 1e-9
 #: An arc's points for its radii: one every this many radians.
@@ -299,6 +302,59 @@ def arc_sweep(
         if 0.0 < to_middle < to_end:
             return way * to_end
     return None
+
+
+def middles(
+    center: Point, radius: float, start: Point, end: Point
+) -> tuple[Point, Point]:
+    """The middles of the two arcs of a circle between ``start`` and ``end``.
+
+    The short way's first; for a half circle, the one to the left of the
+    chord from ``start`` to ``end`` first.
+    """
+    mx = (start[0] + end[0]) / 2.0 - center[0]
+    my = (start[1] + end[1]) / 2.0 - center[1]
+    length = math.hypot(mx, my)
+    if length <= 1e-9 * max(radius, 1.0):
+        mx, my = start[1] - end[1], end[0] - start[0]
+        length = math.hypot(mx, my) or 1.0
+    wx, wy = mx / length, my / length
+    return (
+        (center[0] + radius * wx, center[1] + radius * wy),
+        (center[0] - radius * wx, center[1] - radius * wy),
+    )
+
+
+def _circumcentre(a: Point, b: Point, c: Point) -> Point | None:
+    """The centre of the circle through three points, or None when they are in a line."""
+    bx, by = b[0] - a[0], b[1] - a[1]
+    cx, cy = c[0] - a[0], c[1] - a[1]
+    d = 2.0 * (bx * cy - by * cx)
+    if abs(d) <= 1e-12 * max(bx * bx + by * by, cx * cx + cy * cy, 1e-300):
+        return None
+    b2, c2 = bx * bx + by * by, cx * cx + cy * cy
+    return (a[0] + (cy * b2 - by * c2) / d, a[1] + (bx * c2 - cx * b2) / d)
+
+
+def as_arc(points: Sequence[Point]) -> Piece | None:
+    """The arc, or whole circle, that points read along an edge lie on; None if none.
+
+    An edge SolidWorks gives as a spline (or whose ``IsCircle`` doesn't say)
+    can still be a circle: when every point lies within :data:`ON_CIRCLE`
+    of the radius from the circle through three of them, it is measured as
+    that circle, exactly.
+    """
+    n = len(points)
+    centre = _circumcentre(points[0], points[n // 3], points[(2 * n) // 3])
+    if centre is None:
+        return None
+    radius = math.dist(centre, points[0])
+    if any(abs(math.dist(centre, p) - radius) > ON_CIRCLE * radius for p in points):
+        return None
+    if math.dist(points[0], points[-1]) <= ON_CIRCLE * radius:
+        return circle(centre, radius, points[0])
+    sweep = arc_sweep(centre, points[0], points[-1], None, points[n // 2])
+    return None if sweep is None else arc(centre, radius, points[0], points[-1], sweep)
 
 
 # ---- a loop ------------------------------------------------------------------------

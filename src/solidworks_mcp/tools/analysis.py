@@ -1198,20 +1198,30 @@ def _section_reply(data: dict[str, Any], execution_time: float) -> dict[str, Any
                 "the axis"
             )
     warnings = []
-    if data.get("check_ok") is False:
-        warnings.append(
-            f"The loops give {data.get('loops_net_mm2')} mm² where SolidWorks' "
-            f"face areas give {data.get('net_area_mm2')} mm² ({data.get('check_mm2')} "
-            "mm² apart): an edge may have been read wrong. net_area_mm2 and each "
-            "region's area_mm2 are SolidWorks' own."
-        )
-    if data.get("exact") is False:
+    exact = data.get("exact") is not False
+    if not exact:
         warnings.append(
             "Some outlines have edges that are neither lines nor arcs (an oblique "
             "cut through a cylinder gives ellipses): their loops' areas, radii and "
-            "boxes come from points along them (exact: false). Region areas are "
-            "SolidWorks' own."
+            "boxes come from points along them (exact: false); loops_net_mm2 "
+            f"({data.get('loops_net_mm2')} mm²) is their net area. On such faces "
+            f"SolidWorks' own areas (net_area_mm2, {data.get('net_area_mm2')} mm²) "
+            "can be the less exact of the two."
         )
+    if data.get("check_ok") is False:
+        if exact:
+            warnings.append(
+                f"The loops give {data.get('loops_net_mm2')} mm² where SolidWorks' "
+                f"face areas give {data.get('net_area_mm2')} mm² "
+                f"({data.get('check_mm2')} mm² apart): an edge may have been read "
+                "wrong. net_area_mm2 and each region's area_mm2 are SolidWorks' own."
+            )
+        else:
+            warnings.append(
+                f"The two are {data.get('check_mm2')} mm² apart, more than 0.1%: a "
+                "curved edge may not have been followed; a plane square to it reads "
+                "lines and arcs exactly."
+            )
     listed = len(data.get("loops") or [])
     if listed < loops:
         warnings.append(

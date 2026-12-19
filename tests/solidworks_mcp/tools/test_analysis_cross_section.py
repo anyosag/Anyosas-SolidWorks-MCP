@@ -122,9 +122,38 @@ async def test_a_mismatch_curves_and_a_long_list_are_warned_of(tools) -> None:
         "area 10.0 mm²"
     )
     warning = reply["warning"]
-    assert "The loops give 12.0 mm² where SolidWorks' face areas give 10.0" in warning
     assert "neither lines nor arcs" in warning
+    assert "loops_net_mm2 (12.0 mm²) is their net area" in warning
+    assert "(net_area_mm2, 10.0 mm²) can be the less exact" in warning
+    assert "The two are 2.0 mm² apart, more than 0.1%" in warning
+    assert "read wrong" not in warning
     assert "Listed the loops of the largest regions, 100 of 150" in warning
+
+
+async def test_exact_loops_that_disagree_point_at_an_edge(tools) -> None:
+    adapter, tool = tools
+    _stub(
+        adapter,
+        {
+            "plane": {"name": "Section A"},
+            "region_count": 1,
+            "loop_count": 1,
+            "loops": [{}],
+            "net_area_mm2": 10.0,
+            "loops_net_mm2": 12.0,
+            "check_mm2": 2.0,
+            "check_ok": False,
+            "exact": True,
+        },
+    )
+
+    reply = await tool["cross_section"]({"plane": "Section A"})
+
+    assert reply["warning"] == (
+        "The loops give 12.0 mm² where SolidWorks' face areas give 10.0 mm² (2.0 "
+        "mm² apart): an edge may have been read wrong. net_area_mm2 and each "
+        "region's area_mm2 are SolidWorks' own."
+    )
 
 
 @pytest.mark.parametrize(
