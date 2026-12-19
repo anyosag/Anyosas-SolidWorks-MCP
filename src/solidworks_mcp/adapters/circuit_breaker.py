@@ -26,6 +26,7 @@ from .base import (
     SolidWorksFeature,
     SolidWorksModel,
     SweepParameters,
+    configurations_kwargs,
 )
 
 T = TypeVar("T")
@@ -1812,6 +1813,16 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             input_dict={},
         )
 
+    async def manage_configurations(
+        self, action: str, name: str, new_name: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Add, activate, rename or delete a configuration through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "manage_configurations",
+            lambda: self.adapter.manage_configurations(action, name, new_name),
+            input_dict={"action": action, "name": name, "new_name": new_name},
+        )
+
     # Export operations
 
     async def export_image(self, payload: dict) -> AdapterResult[dict]:
@@ -1867,38 +1878,44 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
 
     # Dimension operations
 
-    async def get_dimension(self, name: str) -> AdapterResult[dict[str, Any]]:
+    async def get_dimension(
+        self, name: str, configurations: str | list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Get dimension through circuit breaker.
 
         Args:
             name (str): The name value.
+            configurations (str | list[str] | None): Also read it there.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_circuit_breaker(
             "get_dimension",
-            lambda: self.adapter.get_dimension(name),
-            input_dict={"name": name},
+            lambda: self.adapter.get_dimension(name, **given),
+            input_dict={"name": name, **given},
         )
 
     async def set_dimension(
-        self, name: str, value: float
+        self, name: str, value: float, configurations: str | list[str] | None = None
     ) -> AdapterResult[dict[str, Any]]:
         """Set dimension through circuit breaker.
 
         Args:
             name (str): The name value.
             value (float): The value value.
+            configurations (str | list[str] | None): Set it only there.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``old_value``, ``new_value``, ``units``
             and ``kind``.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_circuit_breaker(
             "set_dimension",
-            lambda: self.adapter.set_dimension(name, value),
-            input_dict={"name": name, "value": value},
+            lambda: self.adapter.set_dimension(name, value, **given),
+            input_dict={"name": name, "value": value, **given},
         )
 
     async def set_units(self, unit_system: str) -> AdapterResult[dict[str, Any]]:
@@ -2612,21 +2629,26 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
         )
 
     async def suppress_feature(
-        self, name: str, suppress: bool = True
+        self,
+        name: str,
+        suppress: bool = True,
+        configurations: str | list[str] | None = None,
     ) -> AdapterResult[dict[str, Any]]:
         """Suppress or unsuppress a feature through circuit breaker.
 
         Args:
-            name (str): Feature name.
+            name (str): Feature, mate or component name.
             suppress (bool): True to suppress, False to unsuppress.
+            configurations (str | list[str] | None): Change it only there.
 
         Returns:
             AdapterResult[dict[str, Any]]: The result produced by the operation.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_circuit_breaker(
             "suppress_feature",
-            lambda: self.adapter.suppress_feature(name, suppress),
-            input_dict={"name": name, "suppress": suppress},
+            lambda: self.adapter.suppress_feature(name, suppress, **given),
+            input_dict={"name": name, "suppress": suppress, **given},
         )
 
     async def rename_feature(

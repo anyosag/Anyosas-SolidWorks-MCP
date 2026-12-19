@@ -380,6 +380,18 @@ class MassProperties(BaseModel):
     principal_axes: dict[str, list[float]] | None = None
 
 
+def configurations_kwargs(
+    configurations: str | list[str] | None,
+) -> dict[str, str | list[str]]:
+    """``{"configurations": ...}`` when given, else nothing.
+
+    ``get_dimension``, ``set_dimension`` and ``suppress_feature`` gained a
+    ``configurations`` argument; passing it only when given keeps adapters
+    (and test doubles) written without it working.
+    """
+    return {} if configurations is None else {"configurations": configurations}
+
+
 class SolidWorksAdapter(ABC):
     """Base adapter interface for SolidWorks integration.
 
@@ -2868,13 +2880,19 @@ class SolidWorksAdapter(ABC):
         )
 
     async def suppress_feature(
-        self, name: str, suppress: bool = True
+        self,
+        name: str,
+        suppress: bool = True,
+        configurations: str | list[str] | None = None,
     ) -> AdapterResult[dict[str, Any]]:
-        """Suppress or unsuppress a named feature.
+        """Suppress or unsuppress a named feature, mate or component.
 
         Args:
-            name (str): Feature name.
+            name (str): Feature, mate or component name.
             suppress (bool): True to suppress, False to unsuppress.
+            configurations (str | list[str] | None): Change it only there:
+                ``"this"``, ``"all"`` or names; None for the active
+                configuration. Callers pass it only when given.
 
         Returns:
             AdapterResult[dict[str, Any]]: The resulting state, or error.
@@ -2882,6 +2900,26 @@ class SolidWorksAdapter(ABC):
         return AdapterResult(
             status=AdapterResultStatus.ERROR,
             error="suppress_feature is not implemented by this adapter",
+        )
+
+    async def manage_configurations(
+        self, action: str, name: str, new_name: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Add, activate, rename or delete a configuration of the active document.
+
+        Args:
+            action (str): ``add`` (a copy of the active one, made active),
+                ``activate``, ``rename`` or ``delete``.
+            name (str): The configuration.
+            new_name (str | None): The new name, for ``rename``.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``action``, ``configuration``,
+            ``active``, ``previously_active`` and ``configurations``, or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="manage_configurations is not implemented by this adapter",
         )
 
     async def rename_feature(
@@ -3059,30 +3097,40 @@ class SolidWorksAdapter(ABC):
 
     # Dimension Operations
     @abstractmethod
-    async def get_dimension(self, name: str) -> AdapterResult[dict[str, Any]]:
+    async def get_dimension(
+        self, name: str, configurations: str | list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Get the value of a dimension.
 
         Args:
             name (str): The name value.
+            configurations (str | list[str] | None): Also read it in these
+                configurations: ``"this"``, ``"all"`` or names. Callers pass
+                it only when given, so an adapter without it still works.
 
         Returns:
-            AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``.
+            AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``;
+            with ``configurations``, ``by_configuration``.
         """
         pass
 
     @abstractmethod
     async def set_dimension(
-        self, name: str, value: float
+        self, name: str, value: float, configurations: str | list[str] | None = None
     ) -> AdapterResult[dict[str, Any]]:
         """Set the value of a dimension.
 
         Args:
             name (str): The name value.
             value (float): The value value.
+            configurations (str | list[str] | None): Set it only there:
+                ``"this"``, ``"all"`` or names. Callers pass it only when
+                given, so an adapter without it still works.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``old_value``, ``new_value``, ``units``
-            and ``kind``.
+            and ``kind``; with ``configurations``, also ``configurations``
+            (those reached) and ``by_configuration``.
         """
         pass
 

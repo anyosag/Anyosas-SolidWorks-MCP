@@ -206,6 +206,7 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "get_selected_entities": _STABLE,
     "import_model": _UNCHECKED,
     "list_configurations": _UNCHECKED,
+    "manage_configurations": _UNCHECKED,
     "list_features": _STABLE,
     "list_open_documents": _STABLE,
     "list_references": _UNCHECKED,

@@ -250,9 +250,58 @@ class SolidWorksFeaturesMixin:
         )
 
     async def suppress_feature(
-        self, name: str, suppress: bool = True
+        self,
+        name: str,
+        suppress: bool = True,
+        configurations: str | list[str] | None = None,
     ) -> AdapterResult[dict[str, Any]]:
-        return _suppress_feature_impl(self, name, suppress)
+        """Suppress or unsuppress a feature, mate or component.
+
+        A part's feature given no ``configurations`` goes the old way
+        (:func:`_suppress_feature_impl`). In an assembly a component is found
+        first (``configurations.set_suppression``); ``configurations``
+        (``"this"``, ``"all"`` or names) changes it only there.
+
+        Args:
+            name: The feature, mate or component.
+            suppress: True to suppress, False to unsuppress.
+            configurations: Where; None for the active configuration.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``feature``, ``requested``,
+            ``suppressed``, ``was_suppressed``; with a component or
+            ``configurations`` also ``kind``, ``configurations`` and
+            ``by_configuration``.
+        """
+        from . import configurations as configs
+        from .io import _doc_type
+
+        try:
+            scope = configs.read_scope(configurations)
+        except ValueError as exc:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
+        kind = _doc_type(self)
+        if scope is None and kind != 2:  # swDocASSEMBLY
+            return _suppress_feature_impl(self, name, suppress)
+        if not getattr(self, "currentModel", None):
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="No active model"
+            )
+        return cast(
+            AdapterResult[dict[str, Any]],
+            self._handle_com_operation(  # type: ignore[attr-defined]
+                "suppress_feature",
+                lambda: configs.set_suppression(
+                    self,
+                    self.currentModel,  # type: ignore[attr-defined]
+                    name,
+                    suppress,
+                    scope,
+                    kind == 2,
+                    lambda: _suppress_in_active(self, name, suppress),
+                ),
+            ),
+        )
 
     async def edit_feature(
         self, name: str, changes: dict[str, Any]
@@ -4308,50 +4357,65 @@ def _suppress_feature_impl(
     if not adapter.currentModel:
         return AdapterResult(status=AdapterResultStatus.ERROR, error="No active model")
 
-    def _suppress_operation() -> dict[str, Any]:
-        feature = _select_feature_by_name(adapter, name)
-        if feature is None:
-            raise Exception(f"Feature not found: {name}")
-
-        was = _is_suppressed(adapter, feature)
-        # EditSuppress2/EditUnsuppress2 take no arguments, and late binding
-        # resolves them as properties on some dispatches: calling with ()
-        # performs the edit and *then* raises "'bool' object is not callable",
-        # so the operation succeeds while the caller sees a failure.
-        member = "EditSuppress2" if suppress else "EditUnsuppress2"
-        _, err = adapter._attempt_with_error(
-            lambda: adapter._get_attr_or_call(adapter.currentModel, member)
-        )
-        if err is not None:
-            action = "suppress" if suppress else "unsuppress"
-            raise Exception(f"Failed to {action} {name}: {err}")
-
-        adapter._attempt(lambda: adapter.currentModel.EditRebuild3(), default=None)
-
-        # Re-resolve: the dispatch held above can go stale across a rebuild.
-        refreshed = adapter._attempt(
-            lambda: adapter.currentModel.FeatureByName(name.split("@", 1)[0]),
-            default=None,
-        )
-        now = _is_suppressed(adapter, refreshed) if refreshed is not None else None
-        if now is not None and now != suppress:
-            action = "suppressed" if suppress else "unsuppressed"
-            raise Exception(
-                f"{name} reports suppressed={now} after being {action}; the "
-                "call was accepted but the feature state did not change."
-            )
-
-        return {
-            "feature": name,
-            "requested": suppress,
-            "suppressed": now,
-            "was_suppressed": was,
-        }
-
     return cast(
         AdapterResult[dict[str, Any]],
-        adapter._handle_com_operation("suppress_feature", _suppress_operation),
+        adapter._handle_com_operation(
+            "suppress_feature", lambda: _suppress_in_active(adapter, name, suppress)
+        ),
     )
+
+
+def _suppress_in_active(adapter: Any, name: str, suppress: bool) -> dict[str, Any]:
+    """Select a feature and suppress or unsuppress it with ``EditSuppress2`` / ``EditUnsuppress2``.
+
+    The body of :func:`_suppress_feature_impl`'s COM operation, also run by
+    ``configurations.set_suppression`` for a feature given no configurations.
+
+    Returns:
+        dict[str, Any]: ``feature``, ``requested``, ``suppressed`` (read back;
+        None when unreadable) and ``was_suppressed``.
+
+    Raises:
+        Exception: No such feature, or SolidWorks refused or kept the state.
+    """
+    feature = _select_feature_by_name(adapter, name)
+    if feature is None:
+        raise Exception(f"Feature not found: {name}")
+
+    was = _is_suppressed(adapter, feature)
+    # EditSuppress2/EditUnsuppress2 take no arguments, and late binding
+    # resolves them as properties on some dispatches: calling with ()
+    # performs the edit and *then* raises "'bool' object is not callable",
+    # so the operation succeeds while the caller sees a failure.
+    member = "EditSuppress2" if suppress else "EditUnsuppress2"
+    _, err = adapter._attempt_with_error(
+        lambda: adapter._get_attr_or_call(adapter.currentModel, member)
+    )
+    if err is not None:
+        action = "suppress" if suppress else "unsuppress"
+        raise Exception(f"Failed to {action} {name}: {err}")
+
+    adapter._attempt(lambda: adapter.currentModel.EditRebuild3(), default=None)
+
+    # Re-resolve: the dispatch held above can go stale across a rebuild.
+    refreshed = adapter._attempt(
+        lambda: adapter.currentModel.FeatureByName(name.split("@", 1)[0]),
+        default=None,
+    )
+    now = _is_suppressed(adapter, refreshed) if refreshed is not None else None
+    if now is not None and now != suppress:
+        action = "suppressed" if suppress else "unsuppressed"
+        raise Exception(
+            f"{name} reports suppressed={now} after being {action}; the "
+            "call was accepted but the feature state did not change."
+        )
+
+    return {
+        "feature": name,
+        "requested": suppress,
+        "suppressed": now,
+        "was_suppressed": was,
+    }
 
 
 def _rename_feature_impl(

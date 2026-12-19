@@ -21,11 +21,13 @@ from ..adapters.base import (
     RevolveParameters,
     SolidWorksAdapter,
     SweepParameters,
+    configurations_kwargs,
 )
 from ..adapters.solidworks.appearance import PresetName, parse_color
 from ..adapters.solidworks.component_replace import (
     request_problem as replace_request_problem,
 )
+from ..adapters.solidworks.configurations import read_scope
 from ..adapters.solidworks.cut_check import shortfall_warning
 from ..adapters.solidworks.edge_feature_check import warnings as edge_feature_warnings
 from ..adapters.solidworks.plane_frame import add, scale, two_points, unit, vector
@@ -57,6 +59,14 @@ def _with_units(value: Any, units: str) -> str:
     """``12 mm``, ``180 deg`` or ``2 (count)`` for a reply message."""
     shown = f"{value:g}" if isinstance(value, int | float) else str(value)
     return f"{shown} (count)" if units == "count" else f"{shown} {units}"
+
+
+def _per_configuration(values: dict[str, Any], units: str) -> str:
+    """``Rest 10 mm, Pressed 4 mm`` for a reply message (unreadable: "?")."""
+    return ", ".join(
+        f"{config} {'?' if value is None else _with_units(value, units)}"
+        for config, value in values.items()
+    )
 
 
 def _result_value(data: Any, *keys: str, default: Any = None) -> Any:
@@ -1245,6 +1255,7 @@ class GetDimensionInput(CompatInput):
     Attributes:
         dimension_name (str | None): The dimension name value.
         name (str | None): The name value.
+        configurations (list[str] | str | None): Also read it there.
     """
 
     name: str | None = Field(
@@ -1252,6 +1263,13 @@ class GetDimensionInput(CompatInput):
         description="Dimension name (e.g., 'D1@Sketch1', 'D1@Boss-Extrude1')",
     )
     dimension_name: str | None = Field(default=None, description="Dimension name alias")
+    configurations: list[str] | str | None = Field(
+        default=None,
+        description=(
+            'Also read it in these configurations: "all" or names, e.g. '
+            '["Rest", "Pressed"]. Each value comes back in by_configuration'
+        ),
+    )
 
     def model_post_init(self, __context: Any) -> None:
         """Provide model post init support for the get dimension input.
@@ -1263,12 +1281,13 @@ class GetDimensionInput(CompatInput):
             None: None.
 
         Raises:
-            ValueError: Name is required.
+            ValueError: Name is required, or ``configurations`` names nothing.
         """
         if self.name is None:
             self.name = self.dimension_name
         if not self.name:
             raise ValueError("name is required")
+        self.configurations = read_scope(self.configurations)
 
 
 class SetDimensionInput(CompatInput):
@@ -1279,6 +1298,7 @@ class SetDimensionInput(CompatInput):
         name (str | None): The name value.
         units (str | None): The units value.
         value (float): The value value.
+        configurations (list[str] | str | None): Set it only there.
     """
 
     name: str | None = Field(
@@ -1296,6 +1316,14 @@ class SetDimensionInput(CompatInput):
     units: str | None = Field(
         default=None, description="Not used; kept for old callers"
     )
+    configurations: list[str] | str | None = Field(
+        default=None,
+        description=(
+            'Configurations to set it in: "this", "all" or names, e.g. '
+            '["Pressed"]. Omit with one configuration; with several, say '
+            "which. by_configuration reads each back"
+        ),
+    )
 
     def model_post_init(self, __context: Any) -> None:
         """Provide model post init support for the set dimension input.
@@ -1307,12 +1335,13 @@ class SetDimensionInput(CompatInput):
             None: None.
 
         Raises:
-            ValueError: Name is required.
+            ValueError: Name is required, or ``configurations`` names nothing.
         """
         if self.name is None:
             self.name = self.dimension_name
         if not self.name:
             raise ValueError("name is required")
+        self.configurations = read_scope(self.configurations)
 
 
 class SetUnitsInput(CompatInput):
@@ -1845,17 +1874,32 @@ class DeleteFeatureInput(CompatInput):
 
 
 class SuppressFeatureInput(CompatInput):
-    """Input schema for suppressing or unsuppressing a feature.
+    """Input schema for suppressing or unsuppressing a feature, mate or component.
 
     Attributes:
-        name (str): Feature name to toggle.
+        name (str): Feature, mate or component name to toggle.
         suppress (bool): True to suppress, False to unsuppress.
+        configurations (list[str] | str | None): Change it only there.
     """
 
-    name: str = Field(description="Feature name, e.g. 'Fillet1'")
+    name: str = Field(
+        description=(
+            "Feature, mate or component name, e.g. 'Fillet1', 'Distance1' or 'pump-1'"
+        )
+    )
     suppress: bool = Field(
         default=True, description="True to suppress, False to unsuppress"
     )
+    configurations: list[str] | str | None = Field(
+        default=None,
+        description=(
+            'Configurations to change: "this", "all" or names, e.g. '
+            '["Pressed"]. Omit for the active one'
+        ),
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        self.configurations = read_scope(self.configurations)
 
 
 class RenameFeatureInput(CompatInput):
@@ -3790,37 +3834,46 @@ async def register_modeling_tools(
     async def get_dimension(input_data: GetDimensionInput) -> dict[str, Any]:
         """Read one dimension of the active model by its full name, e.g. "D1@Sketch1".
 
-        Find names with `list_model_dimensions`. Needs: an open part or assembly.
-        Read-only. Returns: `dimension` with `name`, `value`, `units` and `kind`:
+        Find names with `list_model_dimensions`. `configurations` reads it in those
+        configurations too. Needs: an open part or assembly. Read-only. Returns:
+        `dimension` with `name`, `value` (active configuration), `units` and `kind`:
         mm for a length, degrees (`deg`) for an angle, a whole number for a count
-        such as a pattern's instances.
+        such as a pattern's instances; `by_configuration` with `configurations`.
 
         Args:
             input_data: The dimension. Give `name` (or `dimension_name`), e.g.
-                "D1@Boss-Extrude1".
+                "D1@Boss-Extrude1"; `configurations` is optional.
 
         Returns:
             dict[str, Any]: The dimension's value.
         """
         input_data = normalize_input(input_data, GetDimensionInput)
-        result = await adapter.get_dimension(input_data.name)
+        result = await adapter.get_dimension(
+            input_data.name, **configurations_kwargs(input_data.configurations)
+        )
 
         require_success(result, context="Failed to get dimension")
         value = result.data
         dimension_value = _result_value(value, "value", default=value)
         dimension_units = _result_value(value, "units", default="mm")
+        dimension = {
+            "name": input_data.name,
+            "value": dimension_value,
+            "units": dimension_units,
+            "kind": _result_value(value, "kind", default="length"),
+        }
+        message = (
+            f"Dimension {input_data.name} = "
+            f"{_with_units(dimension_value, dimension_units)}"
+        )
+        by_configuration = _result_value(value, "by_configuration")
+        if input_data.configurations is not None and isinstance(by_configuration, dict):
+            dimension["by_configuration"] = by_configuration
+            message += "; " + _per_configuration(by_configuration, dimension_units)
         return {
             "status": "success",
-            "message": (
-                f"Dimension {input_data.name} = "
-                f"{_with_units(dimension_value, dimension_units)}"
-            ),
-            "dimension": {
-                "name": input_data.name,
-                "value": dimension_value,
-                "units": dimension_units,
-                "kind": _result_value(value, "kind", default="length"),
-            },
+            "message": message,
+            "dimension": dimension,
             "execution_time": result.execution_time,
         }
 
@@ -3832,38 +3885,50 @@ async def register_modeling_tools(
         `list_model_dimensions` and check the result with `rebuild_model` or
         `verify_model`. The value is in the dimension's own unit: millimetres for
         a length, degrees for an angle, a whole number for a count (a pattern's
-        instances). A dimension an equation sets (`driven_by`) is refused before
-        anything is written; change it with `set_equations`. Needs: an open part
-        or assembly. Changes: the dimension and
-        the geometry it drives. Returns: `dimension_update` with `name`,
-        `old_value`, `new_value` (read back), `units` and `kind`.
+        instances). With several configurations, `configurations` says where
+        ("this", "all" or names); a distance or angle mate's value is its
+        dimension (`add_mate`'s `dimension`). A dimension an equation sets
+        (`driven_by`) is refused before anything is written; change it with
+        `set_equations`. Needs: an open part or assembly. Changes: the dimension
+        and the geometry it drives. Returns: `dimension_update` with `name`,
+        `old_value`, `new_value` (read back), `units` and `kind`; with
+        `configurations`, `by_configuration`.
 
         Args:
             input_data: The change. `value` is required, with `name` (or
-                `dimension_name`) such as "D1@Sketch1"; `units` is not used.
+                `dimension_name`) such as "D1@Sketch1"; `configurations` is
+                optional; `units` is not used.
 
         Returns:
             dict[str, Any]: The old and new values.
         """
         input_data = normalize_input(input_data, SetDimensionInput)
-        result = await adapter.set_dimension(input_data.name, input_data.value)
+        result = await adapter.set_dimension(
+            input_data.name,
+            input_data.value,
+            **configurations_kwargs(input_data.configurations),
+        )
 
         require_success(result, context="Failed to set dimension")
         payload = result.data
         units = _result_value(payload, "units", default="mm")
         new_value = _result_value(payload, "new_value", default=input_data.value)
+        update = {
+            "name": input_data.name,
+            "old_value": _result_value(payload, "old_value"),
+            "new_value": new_value,
+            "units": units,
+            "kind": _result_value(payload, "kind", default="length"),
+        }
+        message = f"Set dimension {input_data.name} = {_with_units(new_value, units)}"
+        by_configuration = _result_value(payload, "by_configuration")
+        if input_data.configurations is not None and isinstance(by_configuration, dict):
+            update["by_configuration"] = by_configuration
+            message += f" in {', '.join(by_configuration)}"
         return {
             "status": "success",
-            "message": (
-                f"Set dimension {input_data.name} = {_with_units(new_value, units)}"
-            ),
-            "dimension_update": {
-                "name": input_data.name,
-                "old_value": _result_value(payload, "old_value"),
-                "new_value": new_value,
-                "units": units,
-                "kind": _result_value(payload, "kind", default="length"),
-            },
+            "message": message,
+            "dimension_update": update,
             "execution_time": result.execution_time,
         }
 
@@ -4637,8 +4702,9 @@ async def register_modeling_tools(
         from `list_components`. A distance or angle mate can land on the side you
         didn't mean: `flip: true` puts it on the other. Needs: an open assembly with
         both components. Changes: adds a mate and may move components. Returns: `mate`
-        with `mate_type`, `components`, `entities`, `flipped` (distance and angle
-        mates), `geometry_moved` and `moved_components`; with `check_interference`,
+        with `name`, `mate_type`, `components`, `entities`, `flipped` and `dimension`
+        (distance and angle mates; `set_dimension` takes it), `geometry_moved` and
+        `moved_components`; with `check_interference`,
         `interference` (check_interference's counts and `top_pairs`); a `warning`
         when a flip didn't take or the check failed.
 
@@ -5124,34 +5190,50 @@ async def register_modeling_tools(
 
     @mcp.tool()
     async def suppress_feature(input_data: SuppressFeatureInput) -> dict[str, Any]:
-        """Suppress or unsuppress a feature of the active model; suppressed features stay in the tree but are not built.
+        """Suppress or unsuppress a feature, mate or component of the active model; suppressed ones stay in the tree but are not built.
 
-        Use it to turn off a feature that breaks the rebuild without deleting it. Needs:
-        an open part or assembly. Changes: the feature's suppression state, and its
-        children's. Returns: `data` with `feature`, `requested`, `suppressed` (read
-        back; null when unreadable) and `was_suppressed`.
+        Use it to turn off a feature that breaks the rebuild without deleting it, or
+        to vary a model by configuration: `configurations` changes it only there
+        ("this", "all" or names). Needs: an open part or assembly. Changes: the
+        suppression state, and its children's. Returns: `data` with `feature`,
+        `requested`, `suppressed` (read back; null when unreadable) and
+        `was_suppressed`; for a component or with `configurations`, `kind` and
+        `by_configuration`.
 
         Args:
-            input_data: The feature. `name` is required; `suppress` defaults to on
-                (pass false to unsuppress).
+            input_data: The feature, mate or component. `name` is required;
+                `suppress` defaults to on (pass false to unsuppress).
 
         Returns:
             dict[str, Any]: The new state.
         """
         input_data = normalize_input(input_data, SuppressFeatureInput)
-        result = await adapter.suppress_feature(input_data.name, input_data.suppress)
+        result = await adapter.suppress_feature(
+            input_data.name,
+            input_data.suppress,
+            **configurations_kwargs(input_data.configurations),
+        )
         require_success(result, context="Failed to suppress feature")
         data = result.data if isinstance(result.data, dict) else {}
         verb = "Suppressed" if input_data.suppress else "Unsuppressed"
         message = f"{verb} {input_data.name}"
-        if data.get("suppressed") is None:
+        states = data.get("by_configuration")
+        if isinstance(states, dict) and states:
+            message += f" in {', '.join(states)}"
+            unread = [config for config, state in states.items() if state is None]
+            if unread:
+                message += f" (state could not be read back in {', '.join(unread)})"
+        elif data.get("suppressed") is None:
             message += " (state could not be read back)"
-        return {
+        reply: dict[str, Any] = {
             "status": "success",
             "message": message,
             "data": data,
             "execution_time": result.execution_time,
         }
+        if data.get("warning"):
+            reply["warning"] = data["warning"]
+        return reply
 
     @mcp.tool()
     async def rename_feature(input_data: RenameFeatureInput) -> dict[str, Any]:

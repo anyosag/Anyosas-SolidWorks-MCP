@@ -1078,11 +1078,12 @@ def _small_facts(mapping: dict[str, Any]) -> dict[str, Any]:
 #: a summary keeps whole, at the same paths, so a step's summary still holds
 #: what it was run for (a list step gave only its count). A path the reply
 #: lacks is left out. A read step not listed keeps its answer in its small
-#: facts or its message (get_mass_properties, get_dimension,
-#: measure_entities, get_model_info, the clearance and thickness checks,
-#: volume_by_plane, list_drawing_views). The long lists come 50 at a time.
+#: facts or its message (get_mass_properties, measure_entities,
+#: get_model_info, the clearance and thickness checks, volume_by_plane,
+#: list_drawing_views). The long lists come 50 at a time.
 _ANSWERS: dict[str, tuple[str, ...]] = {
     "verify_model": ("checks", "measured.bounding_box_mm"),
+    "get_dimension": ("dimension",),
     "list_features": ("features",),
     "list_bodies": ("data.bodies",),
     "list_configurations": ("configurations",),

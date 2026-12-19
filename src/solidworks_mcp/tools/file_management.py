@@ -256,6 +256,34 @@ class PackAndGoInput(CompatInput):
     )
 
 
+class ManageConfigurationsInput(CompatInput):
+    """Input schema for adding, activating, renaming and deleting configurations.
+
+    Attributes:
+        action (str): add, activate, rename or delete.
+        name (str): The configuration.
+        new_name (str | None): Its new name, for rename.
+    """
+
+    action: Literal["add", "activate", "rename", "delete"] = Field(
+        description=(
+            "add (a copy of the active configuration, made active), activate, "
+            "rename or delete"
+        )
+    )
+    name: str = Field(description='The configuration, e.g. "Pressed"')
+    new_name: str | None = Field(default=None, description="Its new name, for rename")
+
+    def model_post_init(self, __context: Any) -> None:
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError("name is required")
+        if self.action == "rename" and not (self.new_name or "").strip():
+            raise ValueError("rename needs new_name")
+        if self.action != "rename" and self.new_name is not None:
+            raise ValueError("new_name is for rename only")
+
+
 class ListReferencesInput(CompatInput):
     """Input schema for listing a file's references.
 
@@ -1383,11 +1411,11 @@ async def register_file_management_tools(
 
     @mcp.tool()
     async def list_configurations() -> dict[str, Any]:
-        """List the names of the active model's configurations.
+        """List the names of the active model's configurations, and which one is active.
 
-        Use it to see which configurations a part or assembly has. Needs: an open part
-        or assembly. Read-only. Returns: `configurations` (names) and `count`.
-        `get_model_info` says which one is active.
+        Use it to see which configurations a part or assembly has; change them with
+        `manage_configurations`. Needs: an open part or assembly. Read-only. Returns:
+        `configurations` (names), `count` and `active` (null when unreadable).
         """
         require_capability(
             adapter,
@@ -1396,10 +1424,59 @@ async def register_file_management_tools(
         )
         result = await adapter.list_configurations()
         require_success(result, "Failed to list configurations")
+        metadata = result.metadata if isinstance(result.metadata, dict) else {}
         return {
             "status": "success",
             "configurations": result.data or [],
             "count": len(result.data or []),
+            "active": metadata.get("active"),
+            "execution_time": result.execution_time,
+        }
+
+    @mcp.tool()
+    async def manage_configurations(
+        input_data: ManageConfigurationsInput,
+    ) -> dict[str, Any]:
+        """Add, activate, rename or delete a configuration of the active part or assembly.
+
+        Use it to keep variants in one file, such as an assembly at rest and pressed:
+        `add` copies the active configuration and activates the copy; then change
+        values with `set_dimension` or `suppress_feature` and their
+        `configurations`. SolidWorks can't delete the active configuration. Needs: an
+        open part or assembly. Changes: the model's configurations. Returns: `data`
+        with `configuration`, `active`, `previously_active` and `configurations`.
+
+        Args:
+            input_data: `action` and `name` are required; `new_name` for rename.
+
+        Returns:
+            dict[str, Any]: The configurations afterwards.
+        """
+        input_data = _coerce_input(ManageConfigurationsInput, input_data)
+        require_capability(
+            adapter,
+            "manage_configurations",
+            "Active adapter does not support manage_configurations",
+        )
+        result = await adapter.manage_configurations(
+            input_data.action, input_data.name, input_data.new_name
+        )
+        require_success(result, f"Failed to {input_data.action} the configuration")
+        data = result.data if isinstance(result.data, dict) else {}
+        done = {
+            "add": "Added",
+            "activate": "Activated",
+            "rename": "Renamed",
+            "delete": "Deleted",
+        }[input_data.action]
+        message = f"{done} configuration {input_data.name}"
+        if input_data.action == "rename":
+            message += f" to {data.get('configuration')}"
+        message += f"; {data.get('active')} is active"
+        return {
+            "status": "success",
+            "message": message,
+            "data": data,
             "execution_time": result.execution_time,
         }
 
@@ -2265,5 +2342,5 @@ async def register_file_management_tools(
             reply["warning"] = " ".join(warnings)
         return _with_open_warning(reply, result)
 
-    tool_count = 25  # Total number of registered tools in this module
+    tool_count = 26  # Total number of registered tools in this module
     return tool_count

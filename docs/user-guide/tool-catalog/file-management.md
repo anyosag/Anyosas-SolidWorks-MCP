@@ -149,7 +149,7 @@ Classify the active model's kind (part, sheet metal, assembly, drawing and so on
 
 ### `list_configurations`
 
-List the names of the active model's configurations.
+List the names of the active model's configurations, and which one is active.
 
 **Prerequisite:** SolidWorks running
 
@@ -157,6 +157,31 @@ List the names of the active model's configurations.
 
 ```json
 {}
+```
+
+---
+
+### `manage_configurations`
+
+Add, activate, rename or delete a configuration of the active part or assembly.
+
+**Prerequisite:** Active part or assembly
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `action` | `str` | ✅ | `` | add (a copy of the active configuration, made active), activate, rename or delete |
+| `name` | `str` | ✅ | `` | The configuration, e.g. "Pressed" |
+| `new_name` | `str?` | — | `None` | Its new name, for rename |
+
+**Sample call:**
+
+```json
+{
+  "action": "add",
+  "name": "Pressed"
+}
 ```
 
 ---

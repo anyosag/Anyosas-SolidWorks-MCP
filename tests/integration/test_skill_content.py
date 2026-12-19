@@ -35,6 +35,7 @@ _RESPONSE_KEYS = {
     "area_m2",
     "blender_code",
     "blender_matrix",
+    "by_configuration",
     "center_mm",
     "closest_pass",
     "definition_state",

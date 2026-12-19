@@ -51,6 +51,7 @@ from .solidworks.appearance import SolidWorksAppearanceMixin
 from .solidworks.automation_signal import AutomationSignal
 from .solidworks.com_utils import clear_selection
 from .solidworks.component_replace import SolidWorksComponentReplaceMixin
+from .solidworks.configurations import SolidWorksConfigurationsMixin
 from .solidworks.dialogs import DialogInfo, DialogWatchdog
 from .solidworks.equations import SolidWorksEquationsMixin
 from .solidworks.features import _null_callout, _select_feature_by_name
@@ -2530,6 +2531,7 @@ class _FeatureSelectionService:
 class PyWin32Adapter(
     SolidWorksAnalysisMixin,
     SolidWorksBodiesMixin,
+    SolidWorksConfigurationsMixin,
     SolidWorksDrawingStandardMixin,
     SolidWorksDocumentationMixin,
     SolidWorksEquationsMixin,

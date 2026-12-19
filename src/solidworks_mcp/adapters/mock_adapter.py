@@ -32,6 +32,7 @@ from .base import (
     SolidWorksModel,
     SweepParameters,
 )
+from .solidworks import configurations as _configs
 from .solidworks import view_matrix as _view_matrix
 from .solidworks.drawing_standard import gtol_problem
 from .solidworks.equations import equation_refusal
@@ -470,6 +471,13 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         # its sketch-entity registry.
         self._sketch_entity_ids: set[str] = set()
         self._dimensions: dict[str, float] = {}
+        # The units and kind of a dimension that isn't a length (an angle
+        # mate's), as get_dimension reports them.
+        self._dimension_kinds: dict[str, tuple[str, str]] = {}
+        # Each document's configurations, by path (or title): ``names``, and
+        # for each inactive one its dimension ``values`` and ``suppressed``
+        # names. The active one's are _dimensions and _suppressed_features.
+        self._configurations: dict[str, dict[str, Any]] = {}
         # Assembly components inserted via insert_component, keyed by
         # insertion order. See insert_component/list_components/add_mate.
         self._components: list[str] = []
@@ -2516,9 +2524,11 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         """Mock configuration listing for the active model.
 
         Returns:
-            AdapterResult[list[str]]: The result produced by the operation.
+            AdapterResult[list[str]]: The names; ``metadata["active"]`` is the
+            active one, as the real adapter gives it.
         """
-        if not self._current_model:
+        record = self._mock_configs()
+        if record is None:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR,
                 error="No active model",
@@ -2527,13 +2537,125 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         await asyncio.sleep(self._delays["model_operation"] / 2)
         self._operation_count += 1
 
-        active = self._current_model.configuration or "Default"
-        configs = [active] if active == "Default" else ["Default", active]
-
         return AdapterResult(
             status=AdapterResultStatus.SUCCESS,
-            data=configs,
+            data=list(record["names"]),
             execution_time=self._delays["model_operation"] / 2,
+            metadata={"active": self._mock_active()},
+        )
+
+    def _mock_active(self) -> str:
+        """The active document's active configuration."""
+        return (self._current_model.configuration if self._current_model else None) or (
+            "Default"
+        )
+
+    def _mock_configs(self) -> dict[str, Any] | None:
+        """The active document's configurations (``_configurations``); None with no document.
+
+        A document starts with "Default", and its own configuration when it
+        names another, as the mock always listed them.
+        """
+        model = self._current_model
+        if model is None:
+            return None
+        active = self._mock_active()
+        return self._configurations.setdefault(
+            model.path or model.name,
+            {
+                "names": ["Default"] if active == "Default" else ["Default", active],
+                "values": {},
+                "suppressed": {},
+            },
+        )
+
+    def _mock_show(self, record: dict[str, Any], config: str) -> None:
+        """Activate ``config``: keep the active one's values, bring out ``config``'s."""
+        old = self._mock_active()
+        if old == config:
+            return
+        record["values"][old] = dict(self._dimensions)
+        record["suppressed"][old] = set(self._suppressed_features)
+        self._dimensions.update(record["values"].pop(config, {}))
+        self._suppressed_features = record["suppressed"].pop(
+            config, set(self._suppressed_features)
+        )
+        cast(SolidWorksModel, self._current_model).configuration = config
+
+    def _mock_value_in(self, record: dict[str, Any], config: str, name: str) -> Any:
+        """A dimension's value in ``config``: the active one's, or the one kept for it."""
+        if config == self._mock_active():
+            return self._dimensions.get(name)
+        return record["values"].get(config, {}).get(name, self._dimensions.get(name))
+
+    def _mock_reached(
+        self, configurations: Any, record: dict[str, Any]
+    ) -> list[str] | str:
+        """The configurations ``configurations`` reaches, or why it can't (a str)."""
+        try:
+            scope = _configs.read_scope(configurations)
+            return _configs.resolve(scope, record["names"], self._mock_active())
+        except (LookupError, ValueError) as exc:
+            return str(exc)
+
+    async def manage_configurations(
+        self, action: str, name: str, new_name: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock adding, activating, renaming and deleting configurations.
+
+        Refuses what the real adapter refuses (``configurations.manage_problem``).
+        An added configuration copies the active one's values and becomes
+        active.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        record = self._mock_configs()
+        if record is None:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="No active model"
+            )
+        if self._current_model and self._current_model.type == "Drawing":
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error="manage_configurations needs an active part or assembly.",
+            )
+        names: list[str] = record["names"]
+        before = self._mock_active()
+        problem = _configs.manage_problem(action, name, new_name, names, before)
+        if problem:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=problem)
+        target = name.strip() if action == "add" else _configs.spelled(name, names)
+        target = cast(str, target)
+        if action == "add":
+            names.append(target)
+            self._mock_show(record, target)
+        elif action == "activate":
+            self._mock_show(record, target)
+        elif action == "rename":
+            renamed = cast(str, new_name).strip()
+            names[names.index(target)] = renamed
+            for kept in (record["values"], record["suppressed"]):
+                if target in kept:
+                    kept[renamed] = kept.pop(target)
+            if before == target:
+                cast(SolidWorksModel, self._current_model).configuration = renamed
+            target = renamed
+        else:
+            names.remove(target)
+            record["values"].pop(target, None)
+            record["suppressed"].pop(target, None)
+        self._operation_count += 1
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={
+                "action": action,
+                "configuration": target,
+                "active": self._mock_active(),
+                "previously_active": before,
+                "configurations": list(names),
+            },
+            execution_time=self._delays["model_operation"],
         )
 
     async def create_part(
@@ -4347,41 +4469,59 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             metadata={"exported_format": format_type, "file_path": file_path},
         )
 
-    async def get_dimension(self, name: str) -> AdapterResult[dict[str, Any]]:
-        """Mock getting a dimension value (every mock dimension is a length).
+    async def get_dimension(
+        self, name: str, configurations: str | list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock getting a dimension value (a length, unless an angle mate's).
 
         Args:
             name (str): The name value.
+            configurations: Also read it there (``"this"``, ``"all"`` or names).
 
         Returns:
-            AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``.
+            AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``;
+            with ``configurations``, ``by_configuration``.
         """
         await asyncio.sleep(0.05)  # Very fast operation
         self._operation_count += 1
 
-        if name in self._dimensions:
-            return AdapterResult(
-                status=AdapterResultStatus.SUCCESS,
-                data={"value": self._dimensions[name], "units": "mm", "kind": "length"},
-                execution_time=0.05,
-            )
-        else:
+        if name not in self._dimensions:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR, error=f"Dimension '{name}' not found"
             )
+        units, kind = self._dimension_kinds.get(name, ("mm", "length"))
+        data: dict[str, Any] = {
+            "value": self._dimensions[name],
+            "units": units,
+            "kind": kind,
+        }
+        record = self._mock_configs() if configurations is not None else None
+        if record is not None:
+            reached = self._mock_reached(configurations, record)
+            if isinstance(reached, str):
+                return AdapterResult(status=AdapterResultStatus.ERROR, error=reached)
+            data["by_configuration"] = {
+                config: self._mock_value_in(record, config, name) for config in reached
+            }
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS, data=data, execution_time=0.05
+        )
 
     async def set_dimension(
-        self, name: str, value: float
+        self, name: str, value: float, configurations: str | list[str] | None = None
     ) -> AdapterResult[dict[str, Any]]:
-        """Mock setting a dimension value (every mock dimension is a length).
+        """Mock setting a dimension value (a length, unless an angle mate's).
 
         Args:
             name (str): The name value.
             value (float): The value value.
+            configurations: Set it only there (``"this"``, ``"all"`` or
+                names); None sets the active configuration's, as before.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``old_value``, ``new_value``,
-            ``units`` and ``kind``.
+            ``units`` and ``kind``; with ``configurations``, also
+            ``configurations`` and ``by_configuration``.
         """
         await asyncio.sleep(0.1)  # Fast operation
         self._operation_count += 1
@@ -4392,17 +4532,36 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                 status=AdapterResultStatus.ERROR,
                 error=equation_refusal(name, equation),
             )
+        record = self._mock_configs() if configurations is not None else None
+        reached: list[str] | str = []
+        if record is not None:
+            reached = self._mock_reached(configurations, record)
+            if isinstance(reached, str):
+                return AdapterResult(status=AdapterResultStatus.ERROR, error=reached)
         old_value = self._dimensions.get(name)
-        self._dimensions[name] = value
+        units, kind = self._dimension_kinds.get(name, ("mm", "length"))
+        data: dict[str, Any] = {
+            "old_value": old_value,
+            "new_value": value,
+            "units": units,
+            "kind": kind,
+        }
+        if record is None:
+            self._dimensions[name] = value
+        else:
+            for config in reached:
+                if config == self._mock_active():
+                    self._dimensions[name] = value
+                else:
+                    record["values"].setdefault(config, {})[name] = value
+            data["configurations"] = list(reached)
+            data["by_configuration"] = {
+                config: self._mock_value_in(record, config, name) for config in reached
+            }
 
         return AdapterResult(
             status=AdapterResultStatus.SUCCESS,
-            data={
-                "old_value": old_value,
-                "new_value": value,
-                "units": "mm",
-                "kind": "length",
-            },
+            data=data,
             execution_time=0.1,
         )
 
@@ -6809,24 +6968,40 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         )
 
     async def suppress_feature(
-        self, name: str, suppress: bool = True
+        self,
+        name: str,
+        suppress: bool = True,
+        configurations: str | list[str] | None = None,
     ) -> AdapterResult[dict[str, Any]]:
-        """Mock suppressing or unsuppressing a named feature.
+        """Mock suppressing or unsuppressing a named feature, mate or component.
 
         Args:
-            name (str): Feature name.
+            name (str): Feature, mate (``add_mate``'s ``name``) or component.
             suppress (bool): True to suppress, False to unsuppress.
+            configurations: Change it only there (``"this"``, ``"all"`` or
+                names); a component, or this, replies as the real adapter's
+                ``configurations.suppress_feature`` does.
 
         Returns:
             AdapterResult[dict[str, Any]]: The result produced by the operation.
         """
         await asyncio.sleep(self._delays["model_operation"])
 
-        known = any(f.name == name for f in self._features.values())
+        component = (
+            getattr(self._current_model, "type", None) == "Assembly"
+            and name in self._components
+        )
+        known = (
+            component
+            or any(f.name == name for f in self._features.values())
+            or any(m.get("name") == name for m in self._mates)
+        )
         if not known:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR, error=f"Feature not found: {name}"
             )
+        if component or configurations is not None:
+            return self._mock_suppress_in(name, suppress, configurations, component)
 
         was = name in self._suppressed_features
         if suppress:
@@ -6842,6 +7017,45 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                 "requested": suppress,
                 "suppressed": bool(suppress),
                 "was_suppressed": was,
+            },
+            execution_time=self._delays["model_operation"],
+        )
+
+    def _mock_suppress_in(
+        self, name: str, suppress: bool, configurations: Any, component: bool
+    ) -> AdapterResult[dict[str, Any]]:
+        """Suppress ``name`` in the configurations ``configurations`` reaches."""
+        record = cast(dict[str, Any], self._mock_configs())
+        reached = self._mock_reached(configurations, record)
+        if isinstance(reached, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=reached)
+        active = self._mock_active()
+        was = name in self._suppressed_features
+        states: dict[str, bool | None] = {}
+        for config in reached:
+            held = (
+                self._suppressed_features
+                if config == active
+                else record["suppressed"].setdefault(
+                    config, set(self._suppressed_features)
+                )
+            )
+            if suppress:
+                held.add(name)
+            else:
+                held.discard(name)
+            states[config] = name in held
+        self._operation_count += 1
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={
+                "feature": name,
+                "kind": "component" if component else "feature",
+                "requested": suppress,
+                "suppressed": states.get(active),
+                "was_suppressed": was if active in states else None,
+                "configurations": list(reached),
+                "by_configuration": states,
             },
             execution_time=self._delays["model_operation"],
         )
@@ -7475,13 +7689,29 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
 
         await asyncio.sleep(self._delays["model_operation"])
         self._operation_count += 1
+        # Named as SolidWorks names them: Distance1, Coincident2, ...
+        number = 1 + sum(1 for m in self._mates if m.get("mate_type") == mate_type)
+        mate_name = f"{mate_type.capitalize()}{number}"
         self._mates.append(
-            {"mate_type": mate_type, "components": [component_a, component_b]}
+            {
+                "mate_type": mate_type,
+                "components": [component_a, component_b],
+                "name": mate_name,
+            }
         )
+        named: dict[str, Any] = {"name": mate_name}
+        if mate_type in ("distance", "angle"):
+            # Its value, as set_dimension takes it (per configuration too).
+            named["dimension"] = f"D1@{mate_name}"
+            value = distance if mate_type == "distance" else angle
+            self._dimensions[named["dimension"]] = value
+            if mate_type == "angle":
+                self._dimension_kinds[named["dimension"]] = ("deg", "angle")
 
         return AdapterResult(
             status=AdapterResultStatus.SUCCESS,
             data={
+                **named,
                 "mate_type": mate_type,
                 "alignment": alignment,
                 "components": [component_a, component_b],

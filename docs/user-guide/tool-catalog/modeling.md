@@ -225,6 +225,7 @@ Read one dimension of the active model by its full name, e.g. "D1@Sketch1".
 |-----------|------|----------|---------|-------------|
 | `name` | `str?` | — | `None` | Dimension name (e.g., 'D1@Sketch1', 'D1@Boss-Extrude1') |
 | `dimension_name` | `str?` | — | `None` | Dimension name alias |
+| `configurations` | `List[str] \| str?` | — | `None` | Also read it in these configurations: "all" or names, e.g. ["Rest", "Pressed"]. Each value comes back in by_configuration |
 
 **Sample call:**
 
@@ -248,6 +249,7 @@ Change one dimension of the active model and rebuild.
 | `dimension_name` | `str?` | — | `None` | Dimension name alias |
 | `value` | `float` | ✅ | `` | New value in the dimension's own unit: millimetres for a length, degrees for an angle, a whole number for a count (a pattern's instances). list_model_dimensions gives each one's `units`. |
 | `units` | `str?` | — | `None` | Not used; kept for old callers |
+| `configurations` | `List[str] \| str?` | — | `None` | Configurations to set it in: "this", "all" or names, e.g. ["Pressed"]. Omit with one configuration; with several, say which. by_configuration reads each back |
 
 **Sample call:**
 
@@ -812,7 +814,7 @@ Delete a feature or sketch from the active model, along with the features that d
 
 ### `suppress_feature`
 
-Suppress or unsuppress a feature of the active model; suppressed features stay in the tree but are not built.
+Suppress or unsuppress a feature, mate or component of the active model; suppressed ones stay in the tree but are not built.
 
 **Prerequisite:** SolidWorks running
 
@@ -820,8 +822,9 @@ Suppress or unsuppress a feature of the active model; suppressed features stay i
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `name` | `str` | ✅ | `` | Feature name, e.g. 'Fillet1' |
+| `name` | `str` | ✅ | `` | Feature, mate or component name, e.g. 'Fillet1', 'Distance1' or 'pump-1' |
 | `suppress` | `bool` | — | `True` | True to suppress, False to unsuppress |
+| `configurations` | `List[str] \| str?` | — | `None` | Configurations to change: "this", "all" or names, e.g. ["Pressed"]. Omit for the active one |
 
 **Sample call:**
 

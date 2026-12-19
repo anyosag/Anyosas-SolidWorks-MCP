@@ -434,6 +434,25 @@ involved must be closed).
    `complete` says when they are the same.
 6. `save_assembly`, or `pack_and_go_assembly` for a self-contained folder.
 
+## Variants in one file: configurations (a pump at rest and pressed)
+
+1. `list_configurations` gives the names and the `active` one.
+   `manage_configurations` names the first one (`action: "rename"`,
+   `new_name: "Rest"`), then adds the other (`action: "add"`, "Pressed"): a
+   copy of the active configuration, made active. `activate` switches;
+   `delete` removes one that isn't active.
+2. A value in some configurations: `set_dimension` with `configurations`,
+   `"this"`, `"all"` or names (`["Pressed"]`); `by_configuration` in the
+   reply reads each back. A distance or angle mate's value is a dimension:
+   `add_mate` replies with the mate's `name` and its `dimension`
+   ("D1@Distance1"). `get_dimension` with `configurations: "all"` reads it
+   in every configuration.
+3. A feature, mate or component on in one configuration and off in
+   another: `suppress_feature` with `configurations`. A component is changed
+   in each configuration in turn, and the one that was active comes back.
+4. With several configurations, always give `configurations`: without it
+   `set_dimension` leaves the choice to SolidWorks.
+
 ## Pictures: a Z-up part, any side, a cover off
 
 - A part modelled with +Z up stands on end in the standard views:

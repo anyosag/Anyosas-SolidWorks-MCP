@@ -25,6 +25,7 @@ from .base import (
     SolidWorksFeature,
     SolidWorksModel,
     SweepParameters,
+    configurations_kwargs,
 )
 
 T = TypeVar("T")
@@ -1593,6 +1594,15 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             "list_configurations", lambda adapter: adapter.list_configurations()
         )
 
+    async def manage_configurations(
+        self, action: str, name: str, new_name: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Add, activate, rename or delete a configuration using pool."""
+        return await self._execute_with_pool(
+            "manage_configurations",
+            lambda adapter: adapter.manage_configurations(action, name, new_name),
+        )
+
     async def execute_macro(
         self, params: dict[str, Any]
     ) -> AdapterResult[dict[str, Any]]:
@@ -1659,34 +1669,41 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
 
     # Dimension operations
 
-    async def get_dimension(self, name: str) -> AdapterResult[dict[str, Any]]:
+    async def get_dimension(
+        self, name: str, configurations: str | list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Get dimension using pool.
 
         Args:
             name (str): The name value.
+            configurations (str | list[str] | None): Also read it there.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_pool(
-            "get_dimension", lambda adapter: adapter.get_dimension(name)
+            "get_dimension", lambda adapter: adapter.get_dimension(name, **given)
         )
 
     async def set_dimension(
-        self, name: str, value: float
+        self, name: str, value: float, configurations: str | list[str] | None = None
     ) -> AdapterResult[dict[str, Any]]:
         """Set dimension using pool.
 
         Args:
             name (str): The name value.
             value (float): The value value.
+            configurations (str | list[str] | None): Set it only there.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``old_value``, ``new_value``, ``units``
             and ``kind``.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_pool(
-            "set_dimension", lambda adapter: adapter.set_dimension(name, value)
+            "set_dimension",
+            lambda adapter: adapter.set_dimension(name, value, **given),
         )
 
     async def set_units(self, unit_system: str) -> AdapterResult[dict[str, Any]]:
@@ -2257,20 +2274,25 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
         )
 
     async def suppress_feature(
-        self, name: str, suppress: bool = True
+        self,
+        name: str,
+        suppress: bool = True,
+        configurations: str | list[str] | None = None,
     ) -> AdapterResult[dict[str, Any]]:
         """Suppress or unsuppress a feature using pool.
 
         Args:
-            name (str): Feature name.
+            name (str): Feature, mate or component name.
             suppress (bool): True to suppress, False to unsuppress.
+            configurations (str | list[str] | None): Change it only there.
 
         Returns:
             AdapterResult[dict[str, Any]]: The result produced by the operation.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_pool(
             "suppress_feature",
-            lambda adapter: adapter.suppress_feature(name, suppress),
+            lambda adapter: adapter.suppress_feature(name, suppress, **given),
         )
 
     async def rename_feature(

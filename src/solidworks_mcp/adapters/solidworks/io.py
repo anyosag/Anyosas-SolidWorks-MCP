@@ -1687,7 +1687,10 @@ def _newest_mate(adapter: Any, model: Any) -> Any:
     """The last mate under the assembly's ``MateGroup`` (the one just added).
 
     Mates are appended in tree order; a mate folder is entered one level
-    deep, as in :func:`_count_mates`.
+    deep, as in :func:`_count_mates`. ``add_mate`` calls this for every
+    mate, so the walk stops at the first entry whose type doesn't read as
+    text: that is no feature tree, and an object that answers every call
+    (a ``MagicMock`` model) would otherwise be walked 10,000 levels deep.
 
     Returns:
         Any: The mate's ``IFeature``, or None when there is none.
@@ -1700,9 +1703,10 @@ def _newest_mate(adapter: Any, model: Any) -> Any:
             lambda f=feature: _sw_type_info.flag_members(f, *_FEATURE_WALK_MEMBERS),
             default=0,
         )
-        if adapter._attempt(lambda f=feature: f.GetTypeName2(), default="") == (
-            "MateGroup"
-        ):
+        kind = adapter._attempt(lambda f=feature: f.GetTypeName2(), default="")
+        if not isinstance(kind, str):
+            return None
+        if kind == "MateGroup":
             newest = None
             for child in _sub_features(adapter, feature):
                 kind = str(
@@ -1751,6 +1755,25 @@ def _flip_mate(adapter: Any, model: Any, mate: Any) -> bool:
             lambda: mate.ModifyDefinition(data, model, _null_callout()), default=False
         )
     )
+
+
+def _mate_names(adapter: Any, mate: Any, mate_key: str) -> dict[str, Any]:
+    """The mate's tree ``name``, and a distance or angle mate's ``dimension``.
+
+    The dimension's name is the one ``set_dimension`` takes
+    (``inspection.feature_dimensions``: ``"D1@Distance1"``), so a mate's value
+    can be set per configuration. None for what can't be read.
+    """
+    from .inspection import feature_dimensions
+
+    name = (
+        adapter._attempt(lambda: mate.Name, default=None) if mate is not None else None
+    )
+    named: dict[str, Any] = {"name": name if isinstance(name, str) else None}
+    if mate_key in ("distance", "angle"):
+        found = feature_dimensions(adapter, mate) if mate is not None else []
+        named["dimension"] = found[0]["name"] if found else None
+    return named
 
 
 def _confirmation_or(result: AdapterResult[Any]) -> AdapterResult[Any]:
@@ -2489,17 +2512,28 @@ class SolidWorksIOMixin:
             adapter._handle_com_operation("create_drawing", _create),
         )
 
-    async def get_dimension(self, name: str) -> AdapterResult[dict[str, Any]]:
+    async def get_dimension(
+        self, name: str, configurations: str | list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Read a named model dimension: mm for a length, degrees for an angle.
 
         Args:
             name: Fully-qualified dimension name.
+            configurations: Also read it in these configurations (``"this"``,
+                ``"all"`` or names; ``configurations.read_dimension``).
 
         Returns:
             AdapterResult[dict[str, Any]]: ``value``, ``units`` (``mm``, ``deg``
-            or ``count``) and ``kind`` (``length``, ``angle`` or ``count``).
+            or ``count``) and ``kind`` (``length``, ``angle`` or ``count``);
+            with ``configurations``, ``by_configuration`` (each one's value).
         """
+        from . import configurations as configs
+
         adapter = self._adapter(self)
+        try:
+            scope = configs.read_scope(configurations)
+        except ValueError as exc:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
         if not adapter.currentModel:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR, error="No active model"
@@ -2520,11 +2554,20 @@ class SolidWorksIOMixin:
                 )
             if value is None:
                 raise Exception(f"Failed to read dimension '{name}'")
-            return {
+            read = {
                 "value": from_system_value(float(value), kind, factor),
                 "units": unit,
                 "kind": kind,
             }
+            if scope is not None:
+                values = configs.read_dimension(
+                    adapter, adapter.currentModel, dimension, scope
+                )
+                read["by_configuration"] = {
+                    config: None if v is None else from_system_value(v, kind, factor)
+                    for config, v in values.items()
+                }
+            return read
 
         return cast(
             AdapterResult[dict[str, Any]],
@@ -2532,7 +2575,7 @@ class SolidWorksIOMixin:
         )
 
     async def set_dimension(
-        self, name: str, value: float
+        self, name: str, value: float, configurations: str | list[str] | None = None
     ) -> AdapterResult[dict[str, Any]]:
         """Set a named model dimension and rebuild.
 
@@ -2544,15 +2587,26 @@ class SolidWorksIOMixin:
         Args:
             name: Fully-qualified dimension name.
             value: The new value, in the dimension's unit.
+            configurations: Where: ``"this"``, ``"all"`` or names, written with
+                ``SetSystemValue3`` (``configurations.set_dimension``). None
+                sets ``SystemValue`` as before.
 
         A dimension an equation sets is refused before anything is written
         (``equations.driven_map``): the message names the equation.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``old_value``, ``new_value`` (read
-            back after the rebuild), ``units`` and ``kind``.
+            back after the rebuild), ``units`` and ``kind``; with
+            ``configurations``, also ``configurations`` (those reached) and
+            ``by_configuration`` (each one's value after).
         """
+        from . import configurations as configs
+
         adapter = self._adapter(self)
+        try:
+            scope = configs.read_scope(configurations)
+        except ValueError as exc:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
         if not adapter.currentModel:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR, error="No active model"
@@ -2583,6 +2637,33 @@ class SolidWorksIOMixin:
             # SetValue3 has gen_py parameter mapping issues on SW 2025.
             # SystemValue (metres, radians or the count) is reliable.
             target = float(round(value)) if kind == "count" else value * factor
+            if scope is not None:
+                values = configs.set_dimension(
+                    adapter, adapter.currentModel, dimension, name, target, scope
+                )
+                by_configuration = {
+                    config: None if v is None else from_system_value(v, kind, factor)
+                    for config, v in values.items()
+                }
+                read_back = next(
+                    (v for v in by_configuration.values() if v is not None), None
+                )
+                return {
+                    "old_value": (
+                        None
+                        if before is None
+                        else from_system_value(before, kind, factor)
+                    ),
+                    "new_value": (
+                        from_system_value(target, kind, factor)
+                        if read_back is None
+                        else read_back
+                    ),
+                    "units": unit,
+                    "kind": kind,
+                    "configurations": list(values),
+                    "by_configuration": by_configuration,
+                }
             adapter._attempt(
                 lambda: setattr(dimension, "SystemValue", target),
                 default=None,
@@ -3102,17 +3183,24 @@ class SolidWorksIOMixin:
         """List all configuration names on the active model.
 
         Returns:
-            AdapterResult[list[str]]: Configuration names, or empty list when unavailable.
+            AdapterResult[list[str]]: Configuration names, or empty list when
+            unavailable; ``metadata["active"]`` is the active one
+            (``ConfigurationManager.ActiveConfiguration.Name``, None when
+            unreadable).
         """
+        from .configurations import active_of
+
         adapter = self._adapter(self)
         if not adapter.currentModel:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR,
                 error="No active model",
             )
+        active: dict[str, str | None] = {}
 
         def _list() -> list[str]:
             """List configurations."""
+            active["active"] = active_of(adapter, adapter.currentModel)
             raw_names = getattr(adapter.currentModel, "GetConfigurationNames", None)
             names = raw_names() if callable(raw_names) else raw_names
             if names is None:
@@ -3134,10 +3222,13 @@ class SolidWorksIOMixin:
                 return [str(active_name)]
             return []
 
-        return cast(
+        result = cast(
             AdapterResult[list[str]],
             adapter._handle_com_operation("list_configurations", _list),
         )
+        if result.is_success:
+            result.metadata = {**(result.metadata or {}), **active}
+        return result
 
     async def get_mass_properties(self) -> AdapterResult[MassProperties]:
         """Get mass properties for the active model.
@@ -3861,10 +3952,12 @@ class SolidWorksIOMixin:
                 )
 
             flipped = None
+            # The mate just added: its tree name, for suppress_feature, and a
+            # distance or angle mate's dimension, for set_dimension.
+            newest = _newest_mate(adapter, model)
             if mate_key in ("distance", "angle"):
                 flipped = False
                 if flip:
-                    newest = _newest_mate(adapter, model)
                     flipped = newest is not None and _flip_mate(adapter, model, newest)
                     adapter._attempt(lambda: model.EditRebuild3(), default=None)
 
@@ -3878,7 +3971,9 @@ class SolidWorksIOMixin:
             # not the same as "nothing moved" - report it as unknown rather
             # than as a negative result the caller would read as fact.
             comparable = bool(transforms_before and transforms_after)
+            named = _mate_names(adapter, newest, mate_key)
             return {
+                **named,
                 "mate_type": mate_key,
                 "alignment": align_key,
                 "components": [component_a, component_b],

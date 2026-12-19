@@ -207,6 +207,7 @@ TOOL_HINTS: dict[str, ToolHints] = {
     "get_selected_entities": _reads("Get Selected Entities"),
     "classify_feature_tree": _reads("Classify Feature Tree"),
     "list_configurations": _reads("List Configurations"),
+    "manage_configurations": _discards("Manage Configurations"),
     "manage_file_properties": _discards("Manage File Properties"),
     "convert_file_format": _overwrites("Convert File Format"),
     "batch_file_operations": _discards("Batch File Operations"),
