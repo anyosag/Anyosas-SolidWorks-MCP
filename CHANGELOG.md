@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> **Parallel agents on one server are not safe (live test, 2026-12-19).** Three
+> subagents of one session built three scratch parts at once through its MCP
+> server, each passing `document` on every call: sketches landed in other parts,
+> `add_rectangle` failed with `no_active_sketch` right after `create_sketch`, one
+> part's revolve used another's profile, and `create_cut_revolve` without
+> `sketch_name` took another part's sketch; nothing reported
+> `active_document_changed`. One after another the same parts were exact. The
+> server keeps one open sketch (`currentSketch`), one sketch-entity registry and
+> one last closed sketch (`_last_sketch_name`) for every caller, so one agent
+> drives SolidWorks at a time (the GlauCO design notes, section 6, say how).
+
 ### Added
 
 - **`execute_workflow` takes `skip_repeated_saves`** (off by default). A step
