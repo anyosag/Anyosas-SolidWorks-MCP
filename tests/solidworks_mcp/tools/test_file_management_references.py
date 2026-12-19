@@ -52,6 +52,55 @@ async def test_references_are_listed(mock, mock_config, tmp_path) -> None:
     assert clean["message"] == "0 reference(s), all found"
 
 
+async def test_references_on_a_dead_host_are_named_and_warned_about(
+    mock_config: Any,
+) -> None:
+    """GlauCO: a call with references on a dead share stalled ~220 s."""
+    dead = r"\\OldSrv\cad\Base.SLDPRT"
+    adapter = SimpleNamespace(
+        list_references=AsyncMock(
+            return_value=AdapterResult(
+                status=AdapterResultStatus.SUCCESS,
+                data={
+                    "count": 3,
+                    "missing": ["C:/old/gone.sldprt"],
+                    "unreachable": [dead, r"\\OldSrv\cad\Lid.SLDPRT"],
+                    "unreachable_hosts": ["oldsrv"],
+                },
+            )
+        )
+    )
+    tools = await _tools(adapter, mock_config)
+
+    result = await tools["list_references"]({"file_path": "C:/w/Box.SLDASM"})
+
+    assert result["status"] == "success"
+    assert result["message"] == "3 reference(s), 1 missing, 2 on \\\\oldsrv"
+    assert result["warning"].startswith(
+        "\\\\oldsrv didn't answer, so 2 file(s) there were not looked at."
+    )
+    assert "missing_references is 'skip'" in result["warning"]
+
+
+async def test_a_file_on_a_dead_host_is_host_unreachable(mock_config: Any) -> None:
+    adapter = SimpleNamespace(
+        list_references=AsyncMock(
+            return_value=AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=(
+                    "Error in list_references: \\\\OldSrv\\cad\\Box.SLDASM is on "
+                    "\\\\oldsrv, which didn't answer within 2 s, so nothing was read"
+                ),
+            )
+        )
+    )
+    tools = await _tools(adapter, mock_config)
+
+    result = await tools["list_references"]({"file_path": r"\\OldSrv\cad\Box.SLDASM"})
+
+    assert result["error_type"] == "host_unreachable"
+
+
 async def test_a_missing_file_is_not_found(mock, mock_config, tmp_path) -> None:
     tools = await _tools(mock, mock_config)
 

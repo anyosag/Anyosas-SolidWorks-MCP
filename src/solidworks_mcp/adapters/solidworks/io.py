@@ -17,6 +17,8 @@ from .. import sw_type_info as _sw_type_info
 from ..base import AdapterResult, AdapterResultStatus, MassProperties, SolidWorksModel
 from . import loaded_documents as _loaded
 from . import placement as _placement
+from . import reference_check as _reference_check
+from . import references as _references
 from . import saving
 from .face_selection import mate_entity_label
 
@@ -2030,6 +2032,7 @@ class SolidWorksIOMixin:
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a SolidWorks model file and set it as active on the adapter.
 
@@ -2046,12 +2049,22 @@ class SolidWorksIOMixin:
                 (``open_documents``), read in the same operation.
             summarize: Also put :func:`model_contents` of the opened document
                 in the metadata (``contents``).
+            missing_references: Check the file's references first
+                (``reference_check``; ``metadata["reference_check"]``):
+                ``"ask"`` refuses an open SolidWorks would wait on a host
+                that doesn't answer for, ``"skip"`` opens without looking for
+                what is missing, ``"search"`` opens as usual. None (internal
+                callers) checks nothing.
 
         Returns:
             AdapterResult[SolidWorksModel]: Model metadata for the opened document.
         """
         return self._open_document(
-            file_path, OPEN_SILENT, list_documents=list_documents, summarize=summarize
+            file_path,
+            OPEN_SILENT,
+            list_documents=list_documents,
+            summarize=summarize,
+            missing_references=missing_references,
         )
 
     async def open_model_read_only(
@@ -2060,6 +2073,7 @@ class SolidWorksIOMixin:
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a model read-only (``swOpenDocOptions_Silent | ReadOnly``).
 
@@ -2072,6 +2086,7 @@ class SolidWorksIOMixin:
             file_path: Path to a ``.sldprt``, ``.sldasm``, or ``.slddrw`` file.
             list_documents: As for :meth:`open_model`.
             summarize: As for :meth:`open_model`.
+            missing_references: As for :meth:`open_model`.
 
         Returns:
             AdapterResult[SolidWorksModel]: As :meth:`open_model`.
@@ -2081,6 +2096,7 @@ class SolidWorksIOMixin:
             OPEN_SILENT | OPEN_READ_ONLY,
             list_documents=list_documents,
             summarize=summarize,
+            missing_references=missing_references,
         )
 
     def _open_document(
@@ -2090,6 +2106,7 @@ class SolidWorksIOMixin:
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a file with ``OpenDoc6`` ``options`` and make it the active document.
 
@@ -2098,6 +2115,7 @@ class SolidWorksIOMixin:
             options: ``swOpenDocOptions_e`` flags.
             list_documents: See :meth:`open_model`.
             summarize: See :meth:`open_model`.
+            missing_references: See :meth:`open_model`.
 
         Returns:
             AdapterResult[SolidWorksModel]: Model metadata for the opened
@@ -2173,9 +2191,8 @@ class SolidWorksIOMixin:
                 },
             )
 
-        def _open() -> SolidWorksModel:
-            """Open the model document."""
-            doc_type, model_type = _kind()
+        def _open_doc6(doc_type: Any) -> Any:
+            """``OpenDoc6`` with ``options``; raise when it opens nothing."""
             app = adapter.swApp
             variant_ctor = getattr(getattr(win32com, "client", None), "VARIANT", None)
             vt_byref = int(getattr(pythoncom, "VT_BYREF", 0))
@@ -2189,6 +2206,39 @@ class SolidWorksIOMixin:
             model = app.OpenDoc6(resolved_path, doc_type, options, "", errors, warnings)
             if not model:
                 raise Exception(f"Failed to open model: {resolved_path}")
+            return model
+
+        def _open() -> SolidWorksModel | _reference_check.Refused:
+            """Open the model document, its references checked first when asked."""
+            doc_type, model_type = _kind()
+            if missing_references is None:
+                return _describe(_open_doc6(doc_type), doc_type, model_type)
+            _references.reachable_file(resolved_path)
+            found = adapter._attempt(
+                lambda: _reference_check.check(adapter, resolved_path)
+            )
+            if found is None:
+                # Unreadable (not a SolidWorks file, say): open as before.
+                return _describe(_open_doc6(doc_type), doc_type, model_type)
+            extra["reference_check"] = found
+            refused = _reference_check.refusal(
+                found, None if missing_references == "ask" else missing_references
+            )
+            if refused is not None:
+                return _reference_check.Refused(refused, found)
+            if missing_references != "skip" or not (
+                _reference_check.stalls(found) or found["missing"]
+            ):
+                return _describe(_open_doc6(doc_type), doc_type, model_type)
+            model, outcome = _reference_check.open_skipping(
+                adapter,
+                resolved_path,
+                int(doc_type),
+                bool(options & OPEN_READ_ONLY),
+                found,
+                lambda: _open_doc6(doc_type),
+            )
+            found["skipped"] = outcome
             return _describe(model, doc_type, model_type)
 
         def _open_anyway() -> SolidWorksModel:
@@ -2209,6 +2259,13 @@ class SolidWorksIOMixin:
             AdapterResult[SolidWorksModel],
             adapter._handle_com_operation("open_model", _open),
         )
+        if result.is_success and isinstance(result.data, _reference_check.Refused):
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=result.data.message,
+                data={"reference_check": result.data.found},
+                execution_time=result.execution_time,
+            )
         dialog = _dialog_of(result)
         if dialog is None:
             return cast(AdapterResult[SolidWorksModel], with_metadata(result, extra))

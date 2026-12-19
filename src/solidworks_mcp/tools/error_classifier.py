@@ -71,8 +71,27 @@ API_SNIPPET_FAILED = "api_snippet_failed"
 EXPORT_INVALID = "export_invalid"
 EDGE_SCAN_TOO_LARGE = "edge_scan_too_large"
 EXPECTATION_FAILED = "expectation_failed"
+HOST_UNREACHABLE = "host_unreachable"
+SOLIDWORKS_LOW_MEMORY = "solidworks_low_memory"
 
 DEFAULT_RULES: tuple[ErrorRule, ...] = (
+    # Before the dialog rule: this one dialog's text is what decides. The
+    # server refuses calls while SolidWorks shows its low-memory box, and a
+    # call that opened one quotes it.
+    ErrorRule(
+        error_type=SOLIDWORKS_LOW_MEMORY,
+        hint=(
+            "SolidWorks is low on memory and shows a box asking whether to "
+            "continue (`data.dialog`). The server can't cancel it, and every "
+            "command sent while it is open adds another, so it sends none. Ask "
+            "the user to answer it in SolidWorks (No is what SolidWorks "
+            "recommends) and to free memory: close documents or other "
+            "programs, or restart SolidWorks. Then retry: a call refused while "
+            "the box was open ran nothing; one that opened it may have stopped "
+            "partway."
+        ),
+        patterns=(r"\blow on (committed |virtual |available )?memory\b",),
+    ),
     # First: a dialog's own text can contain anything ("file not found",
     # "not connected"), and must not be classified by it.
     ErrorRule(
@@ -111,6 +130,20 @@ DEFAULT_RULES: tuple[ErrorRule, ...] = (
             "the expectation was wrong, carry on."
         ),
         patterns=(r"but the part does not meet `expect`",),
+    ),
+    # Early: the message quotes paths, which can hold any word.
+    ErrorRule(
+        error_type=HOST_UNREACHABLE,
+        hint=(
+            "Nothing was opened or read: a file it needs is on a network host "
+            "that didn't answer (`data.reference_check` lists them when it was "
+            "an open). SolidWorks waits on each such file, about 220 s. For "
+            "open_model, call again with missing_references 'skip' to open it "
+            "without them (an assembly loads only the components that are "
+            "there), or 'search' to wait. Check the network or VPN if the "
+            "share should be there."
+        ),
+        patterns=(r"didn't answer within \d",),
     ),
     # Before the COM rules: a snippet's own exception text can name any
     # COM error, and the snippet, not the server, is what to fix.
@@ -473,6 +506,8 @@ NOT_BREAKER_FAILURES = frozenset(
         "not_found",
         EDGE_SCAN_TOO_LARGE,
         EXPECTATION_FAILED,
+        HOST_UNREACHABLE,
+        SOLIDWORKS_LOW_MEMORY,
     }
 )
 

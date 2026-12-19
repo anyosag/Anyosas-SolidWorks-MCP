@@ -210,6 +210,42 @@ async def test_without_the_assemblys_parts_windows_stay(tmp_path: Path) -> None:
     }
 
 
+def test_references_are_read_without_waiting_on_a_dead_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GetDocumentDependencies2 with traverse on opened each file and waited."""
+    from solidworks_mcp.utils import share_hosts
+
+    share_hosts.forget()
+    monkeypatch.setattr(share_hosts, "_connection", lambda _drive: None)
+    monkeypatch.setattr(share_hosts, "_answers", lambda host, _s: host != "oldsrv")
+    app = FakeApp()
+    sheet = str(tmp_path / "Sheet.SLDDRW")
+    sub = str(tmp_path / "Sub.SLDASM")
+    (tmp_path / "Sub.SLDASM").write_bytes(b"sw")
+    app.dependencies = {
+        sheet: [sub, r"\\OldSrv\cad\Dead.SLDASM"],
+        sub: [str(tmp_path / "Pin.SLDPRT")],
+    }
+    asked: list[str] = []
+    original = app.GetDocumentDependencies2
+
+    def deps(path: str, *args: object) -> object:
+        asked.append(path)
+        return original(path, *args)
+
+    app.GetDocumentDependencies2 = deps  # type: ignore[method-assign]
+    adapter = Harness(app)
+
+    found = loaded._references(adapter, sheet)
+    dead_file = loaded._references(adapter, r"\\OldSrv\cad\Sheet.SLDDRW")
+
+    assert found == [sub, r"\\OldSrv\cad\Dead.SLDASM", str(tmp_path / "Pin.SLDPRT")]
+    assert asked == [sheet, sub]  # the sub-assembly, not the dead one
+    assert dead_file == []
+    share_hosts.forget()
+
+
 def test_used_paths_are_an_assemblys_components_once_each(tmp_path: Path) -> None:
     app, assembly = _rack(tmp_path)
     adapter = Harness(app)

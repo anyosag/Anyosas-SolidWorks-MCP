@@ -184,6 +184,29 @@ def _fresh_operation_limits() -> Generator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_network_hosts(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Generator[None]:
+    """Ask no network host and read no drive mapping of this machine.
+
+    ``share_hosts`` would resolve a UNC path's host and connect to it, and
+    read the drive letters mapped here, so results would depend on the
+    network. Every host answers and no drive is mapped unless a test patches
+    ``share_hosts._answers`` or ``share_hosts._connection`` itself.
+    """
+    if request.node.get_closest_marker("solidworks_only"):
+        yield
+        return
+    from solidworks_mcp.utils import share_hosts
+
+    share_hosts.forget()
+    monkeypatch.setattr(share_hosts, "_connection", lambda _drive: None)
+    monkeypatch.setattr(share_hosts, "_answers", lambda _host, _seconds: True)
+    yield
+    share_hosts.forget()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_type_library(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> None:

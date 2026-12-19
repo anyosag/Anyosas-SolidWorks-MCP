@@ -26,6 +26,7 @@ from .base import (
     SolidWorksModel,
     SweepParameters,
     configurations_kwargs,
+    open_extras,
 )
 
 T = TypeVar("T")
@@ -517,6 +518,7 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open model using pool.
 
@@ -525,18 +527,12 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             list_documents (bool): See ``SolidWorksAdapter.open_model``;
                 passed on only when set.
             summarize (bool): The same.
+            missing_references (str | None): The same.
 
         Returns:
             AdapterResult[SolidWorksModel]: The result produced by the operation.
         """
-        extras = {
-            name: True
-            for name, on in (
-                ("list_documents", list_documents),
-                ("summarize", summarize),
-            )
-            if on
-        }
+        extras = open_extras(list_documents, summarize, missing_references)
         return await self._execute_with_pool(
             "open_model", lambda adapter: adapter.open_model(file_path, **extras)
         )
@@ -547,16 +543,10 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a model read-only using pool."""
-        extras = {
-            name: True
-            for name, on in (
-                ("list_documents", list_documents),
-                ("summarize", summarize),
-            )
-            if on
-        }
+        extras = open_extras(list_documents, summarize, missing_references)
         return await self._execute_with_pool(
             "open_model_read_only",
             lambda adapter: adapter.open_model_read_only(file_path, **extras),

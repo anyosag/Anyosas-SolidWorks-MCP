@@ -70,6 +70,22 @@ async def test_the_flags_reach_the_adapter_when_set(
     )
 
 
+async def test_the_reference_choice_goes_on_when_given(
+    pooled: tuple[ConnectionPoolAdapter, AsyncMock],
+) -> None:
+    pool, inner = pooled
+
+    await pool.open_model("C:/a.SLDASM", summarize=True, missing_references="skip")
+    await pool.open_model_read_only("C:/a.SLDASM", missing_references="search")
+
+    assert inner.open_model.await_args == call(
+        "C:/a.SLDASM", summarize=True, missing_references="skip"
+    )
+    assert inner.open_model_read_only.await_args == call(
+        "C:/a.SLDASM", missing_references="search"
+    )
+
+
 async def test_what_a_closed_assembly_held_goes_on_when_asked(
     pooled: tuple[ConnectionPoolAdapter, AsyncMock],
 ) -> None:

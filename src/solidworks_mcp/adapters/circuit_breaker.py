@@ -28,6 +28,7 @@ from .base import (
     SweepParameters,
     configurations_kwargs,
 )
+from .base import open_extras as _open_extras
 
 T = TypeVar("T")
 
@@ -526,6 +527,7 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open model through circuit breaker.
 
@@ -534,18 +536,12 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             list_documents (bool): See ``SolidWorksAdapter.open_model``;
                 passed on only when set.
             summarize (bool): The same.
+            missing_references (str | None): The same.
 
         Returns:
             AdapterResult[SolidWorksModel]: The result produced by the operation.
         """
-        extras = {
-            name: True
-            for name, on in (
-                ("list_documents", list_documents),
-                ("summarize", summarize),
-            )
-            if on
-        }
+        extras = _open_extras(list_documents, summarize, missing_references)
         return await self._execute_with_circuit_breaker(
             "open_model",
             lambda: self.adapter.open_model(file_path, **extras),
@@ -558,16 +554,10 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a model read-only through circuit breaker."""
-        extras = {
-            name: True
-            for name, on in (
-                ("list_documents", list_documents),
-                ("summarize", summarize),
-            )
-            if on
-        }
+        extras = _open_extras(list_documents, summarize, missing_references)
         return await self._execute_with_circuit_breaker(
             "open_model_read_only",
             lambda: self.adapter.open_model_read_only(file_path, **extras),

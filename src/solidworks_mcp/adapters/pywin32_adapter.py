@@ -52,7 +52,12 @@ from .solidworks.automation_signal import AutomationSignal
 from .solidworks.com_utils import clear_selection
 from .solidworks.component_replace import SolidWorksComponentReplaceMixin
 from .solidworks.configurations import SolidWorksConfigurationsMixin
-from .solidworks.dialogs import DialogInfo, DialogWatchdog
+from .solidworks.dialogs import (
+    DialogInfo,
+    DialogWatchdog,
+    low_memory_dialog,
+    read_accessible,
+)
 from .solidworks.equations import SolidWorksEquationsMixin
 from .solidworks.features import _null_callout, _select_feature_by_name
 from .solidworks.file_ledger import FileLedger, ledger_path
@@ -2950,6 +2955,11 @@ class PyWin32Adapter(
             busy = self._refuse_while_busy(operation_name)
             if busy is not None:
                 return busy
+            # A low-memory box can't be cancelled, and every command sent
+            # past it opens another (28 stacked, 2026-12-19); send none.
+            low = self._refuse_while_low_on_memory(operation_name)
+            if low is not None:
+                return low
             limits.begin(operation_name)
         keeper = self._keeper if outermost else None
         was_minimized = outermost and self._window_is_minimized()
@@ -3092,6 +3102,48 @@ class PyWin32Adapter(
                 "another program, or the user. Wait for it to finish and retry."
             ),
             execution_time=budget,
+        )
+
+    def _refuse_while_low_on_memory(
+        self, operation_name: str
+    ) -> AdapterResult[Any] | None:
+        """Refuse an operation while SolidWorks shows its low-memory box.
+
+        "Your system is running critically low on committed memory... Do you
+        want to continue?" (``SOLIDWORKS Design``, Yes and No) doesn't close
+        on Esc or ``WM_CLOSE``, so the dialog watchdog can't cancel it, and
+        SolidWorks opens one more for every command it refuses: 28 were
+        stacked on 2026-12-19. Found through Win32 (and UI Automation for its
+        text) only when a modal dialog has disabled SolidWorks' frame
+        (``dialogs.low_memory_dialog``); no COM call is made.
+
+        Args:
+            operation_name: The operation about to run.
+
+        Returns:
+            The ``solidworks_low_memory`` error quoting the box, with it in
+            ``data.dialog``; or ``None`` to run the operation.
+        """
+        window = self._window
+        if window is None:
+            return None
+        info = self._attempt(
+            lambda: low_memory_dialog(window, window._user32, read_accessible)
+        )
+        if info is None:
+            return None
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error=(
+                f"SolidWorks is low on memory and is showing {info.summary()}, "
+                f"so {operation_name} was not run: the server can't cancel that "
+                "box, and each command sent now opens another. Answer it in "
+                "SolidWorks (No is what SolidWorks recommends), free memory by "
+                "closing documents or other programs, or restarting SolidWorks, "
+                "and retry."
+            ),
+            data={"dialog": info.to_dict()},
+            execution_time=0.0,
         )
 
     def _solidworks_exited(self, *, probe: bool = False) -> bool:

@@ -373,10 +373,8 @@ class ListFeaturesInput(CompatInput):
         default=2,
         ge=0,
         description=(
-            "For an assembly, how many levels of components to list the "
-            "features of: 0 lists the assembly's own tree only, 1 adds its "
-            "components', 2 their sub-assemblies' components' too. Ignored "
-            "for a part"
+            "For an assembly, how many levels of components to list: 0 its own "
+            "tree only, 1 adds its components' features. Ignored for a part"
         ),
     )
     include_standard: bool = Field(
@@ -1870,11 +1868,13 @@ async def register_file_management_tools(
         Use it to see what a file needs before opening, moving or sending it, and
         which references are broken: each says whether its file is still there and,
         when it isn't, whether a file of that name sits beside the referencing
-        file, where SolidWorks would find it. To move or rename a file and keep
-        its users working, use `move_document`. Needs: SolidWorks running and the
-        file on disk; it doesn't have to be open. Read-only. Returns: `data` with
-        `file`, `references` (each with `name`, `path` as saved in the file, `type`,
-        `exists`, `read_only` or `found_beside`), `count` and `missing`.
+        file, where SolidWorks would find it. A file on a network host that
+        doesn't answer is never looked at (`exists` null, `host_unreachable`). To
+        move or rename a file and keep its users working, use `move_document`.
+        Needs: SolidWorks running and the file on disk; it doesn't have to be open.
+        Read-only. Returns: `data` with `file`, `references` (each with `name`,
+        `path` as saved in the file, `type`, `exists`, `read_only` or
+        `found_beside`), `count`, `missing`, `unreachable` and `unreachable_hosts`.
 
         Args:
             input_data: The file. `file_path` is required; `traverse` is off.
@@ -1894,15 +1894,27 @@ async def register_file_management_tools(
         require_success(result, context="Failed to list references")
         data = result.data if isinstance(result.data, dict) else {}
         missing = data.get("missing") or []
-        return {
+        unreachable = data.get("unreachable") or []
+        hosts = ", ".join(f"\\\\{h}" for h in data.get("unreachable_hosts") or [])
+        reply: dict[str, Any] = {
             "status": "success",
             "message": (
                 f"{data.get('count', 0)} reference(s)"
-                + (f", {len(missing)} missing" if missing else ", all found")
+                + (f", {len(missing)} missing" if missing else "")
+                + (f", {len(unreachable)} on {hosts}" if unreachable else "")
+                + ("" if missing or unreachable else ", all found")
             ),
             "data": data,
             "execution_time": result.execution_time,
         }
+        if unreachable:
+            reply["warning"] = (
+                f"{hosts} didn't answer, so {len(unreachable)} file(s) there were "
+                "not looked at. Opening this file would make SolidWorks wait on "
+                "each, about 220 s: open_model refuses it unless "
+                "missing_references is 'skip' (open without them) or 'search'."
+            )
+        return reply
 
     @mcp.tool()
     async def move_document(input_data: MoveDocumentInput) -> dict[str, Any]:

@@ -91,7 +91,7 @@ async def test_an_adapter_without_them_replies_as_before() -> None:
     assert reply["status"] == "success"
     assert "summary" not in reply and "open_documents" not in reply
     adapter.open_model.assert_awaited_once_with(
-        "C:/Lid.SLDPRT", list_documents=True, summarize=True
+        "C:/Lid.SLDPRT", list_documents=True, summarize=True, missing_references="ask"
     )
 
 

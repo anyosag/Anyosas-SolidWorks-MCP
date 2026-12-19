@@ -227,10 +227,21 @@ def component_paths(adapter: Any, assembly: Any) -> list[str]:
 
 
 def _references(adapter: Any, path: str) -> list[str]:
-    from .references import dependencies
+    """The files ``path`` references, down through its sub-assemblies.
 
-    pairs = adapter._attempt(lambda: dependencies(adapter, path, True)) or []
-    return [p for _name, p in pairs]
+    Read a document at a time (``references.walk_references``), never
+    looking at a file on a network host that doesn't answer, nor reading one
+    from such a host: ``GetDocumentDependencies2`` with ``traverse`` on would
+    open each referenced file and wait on it (GlauCO session, 2026-12-19).
+    """
+    from .references import reachable_file, walk_references
+
+    def walk() -> list[str]:
+        reachable_file(path)
+        walked = walk_references(adapter, path, lambda p: p.lower().endswith(".sldasm"))
+        return [p for _name, p, _parent in walked["references"]]
+
+    return adapter._attempt(walk) or []
 
 
 def mark_users(adapter: Any, documents: list[LoadedDocument]) -> None:

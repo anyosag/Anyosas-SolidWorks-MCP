@@ -392,6 +392,25 @@ def configurations_kwargs(
     return {} if configurations is None else {"configurations": configurations}
 
 
+def open_extras(
+    list_documents: bool, summarize: bool, missing_references: str | None
+) -> dict[str, Any]:
+    """The ``open_model`` keywords a wrapper passes on: only those set.
+
+    Passing one left at its default would break an adapter that doesn't take
+    it, so the circuit breaker and the connection pool call the adapter as
+    before unless the caller asked for more.
+    """
+    extras: dict[str, Any] = {
+        name: True
+        for name, on in (("list_documents", list_documents), ("summarize", summarize))
+        if on
+    }
+    if missing_references is not None:
+        extras["missing_references"] = missing_references
+    return extras
+
+
 class SolidWorksAdapter(ABC):
     """Base adapter interface for SolidWorks integration.
 
@@ -479,6 +498,7 @@ class SolidWorksAdapter(ABC):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a SolidWorks model (part, assembly, or drawing).
 
@@ -490,6 +510,12 @@ class SolidWorksAdapter(ABC):
             summarize (bool): Also return the opened document's own feature
                 rows and solid-body names in ``metadata["contents"]``
                 (``features``, ``bodies``).
+            missing_references (str | None): Check the file's references
+                before opening, into ``metadata["reference_check"]``:
+                ``"ask"`` refuses (nothing opened, ``host_unreachable``) when
+                SolidWorks would wait on a network host that doesn't answer,
+                ``"skip"`` opens without looking for missing references,
+                ``"search"`` opens as usual. None checks nothing.
 
         Returns:
             AdapterResult[SolidWorksModel]: The result produced by the operation.
@@ -502,6 +528,7 @@ class SolidWorksAdapter(ABC):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a SolidWorks model read-only, so nothing can be saved over it.
 
@@ -509,6 +536,7 @@ class SolidWorksAdapter(ABC):
             file_path (str): Path to the ``.sldprt``, ``.sldasm`` or ``.slddrw``.
             list_documents (bool): As for ``open_model``.
             summarize (bool): As for ``open_model``.
+            missing_references (str | None): As for ``open_model``.
 
         Returns:
             AdapterResult[SolidWorksModel]: The opened model; its

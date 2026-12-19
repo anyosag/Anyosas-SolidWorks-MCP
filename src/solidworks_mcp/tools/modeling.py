@@ -5,6 +5,7 @@ assemblies, drawings, and features like extrusions, revolves, etc.
 """
 
 import math
+import os
 import time
 from collections import Counter
 from typing import Annotated, Any, Literal
@@ -69,6 +70,72 @@ def _per_configuration(values: dict[str, Any], units: str | None) -> str:
         f"{config} {'?' if value is None else _with_units(value, units)}"
         for config, value in values.items()
     )
+
+
+#: How a document opened when ``missing_references: "skip"`` skipped something.
+_SKIP_MODES = {
+    "large_design_review": (
+        "in Large Design Review, loading only the components whose files are there"
+    ),
+    "detailing": "in detailing mode, so its views show without their models",
+    "normal": "with SolidWorks' reference search off",
+}
+
+
+def _references_reply(found: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """``open_model``'s ``references`` and the warning they need, from the check.
+
+    Args:
+        found: The adapter's ``reference_check`` (``reference_check.check``,
+            with ``skipped`` when ``missing_references: "skip"`` acted).
+
+    Returns:
+        tuple[dict[str, Any], str | None]: ``checked`` and ``seconds``, the
+        non-empty ``missing``, ``unreachable`` (paths), ``unreachable_hosts``
+        and ``search_folders_unreachable``, and ``skipped`` (``mode`` and
+        ``not_loaded``); and a warning when anything is missing.
+    """
+    reply: dict[str, Any] = {
+        "checked": found.get("references", 0),
+        "seconds": found.get("seconds"),
+    }
+    for key in ("missing", "unreachable"):
+        if found.get(key):
+            reply[key] = [entry["path"] for entry in found[key]]
+    for key in ("unreachable_hosts", "search_folders_unreachable"):
+        if found.get(key):
+            reply[key] = found[key]
+    skipped = found.get("skipped")
+    if isinstance(skipped, dict):
+        reply["skipped"] = {
+            key: skipped[key]
+            for key in ("mode", "loaded", "selective_open", "not_loaded")
+            if key in skipped
+        }
+        not_loaded = skipped.get("not_loaded") or []
+        names = ", ".join(
+            str(e.get("component") or os.path.basename(str(e.get("path"))))
+            for e in not_loaded
+        )
+        how = _SKIP_MODES.get(str(skipped.get("mode")), str(skipped.get("mode")))
+        note = f"Opened {how}." + (f" Not loaded: {names}." if names else "")
+        if skipped.get("selective_open") is False:
+            note += (
+                " SolidWorks didn't load the components that are there "
+                "(SelectiveOpen returned False); the assembly is in Large "
+                "Design Review."
+            )
+        return reply, note
+    absent = len(reply.get("missing", [])) + len(reply.get("unreachable", []))
+    if not absent and not reply.get("search_folders_unreachable"):
+        return reply, None
+    note = (
+        f"{absent} referenced file(s) are not where this file says "
+        "(`references`); SolidWorks looked for them and loaded what it found."
+        if absent
+        else "SolidWorks searched folders on hosts that didn't answer."
+    )
+    return reply, note
 
 
 def _dimension_units(data: Any) -> str | None:
@@ -725,6 +792,8 @@ class OpenModelInput(BaseModel):
     Attributes:
         file_path (str): The file path value.
         read_only (bool): Open it so nothing can be saved over the file.
+        missing_references (str | None): What to do about references that
+            are missing or on hosts that don't answer.
     """
 
     file_path: str = Field(
@@ -736,6 +805,15 @@ class OpenModelInput(BaseModel):
             "Open it read-only, to look at the file without risking it: "
             "SolidWorks then saves nothing over it. A document already open "
             "for editing stays as it is"
+        ),
+    )
+    missing_references: Literal["skip", "search"] | None = Field(
+        default=None,
+        description=(
+            "'skip' opens without looking for missing referenced files; 'search' "
+            "waits. Unset, an open that would wait on a network host that doesn't "
+            "answer is refused. Skipping, an assembly loads the components that "
+            "are there and a drawing opens without its models"
         ),
     )
 
@@ -1399,10 +1477,9 @@ class CloseModelInput(BaseModel):
         default=False,
         description=(
             "Also close documents SolidWorks still has loaded with no window that "
-            "no open document uses, such as parts left by an assembly that was "
-            "closed, and that assembly's parts even with a window of their own. "
-            "Ones with unsaved changes, or that another open document uses, "
-            "stay open and are listed"
+            "no open document uses, and the closed assembly's parts even with a "
+            "window. Ones with unsaved changes, or used by another open "
+            "document, stay open and are listed"
         ),
     )
     keep_active: bool = Field(
@@ -3342,23 +3419,29 @@ async def register_modeling_tools(
         Use it to start work on an existing file. To switch to a document that is
         already open, use `activate_document`. With `read_only: true` it opens the
         file so SolidWorks saves nothing over it, to inspect someone's file safely
-        (`get_feature_definition`, `get_sketch`). Needs: the file on disk (a vault
-        file must be checked out). Changes: opens the document; nothing is written.
-        Returns: `model` with `title`, `type`, `path`, `configuration` and
-        `read_only` (read back from SolidWorks); `summary` of its tree (`features`,
-        `by_type`, the `last` 5, a part's `bodies`); `open_documents` (those with a
-        window: `title`, `type`, `active`, `modified`); and a `warning` quoting a
-        dialog SolidWorks showed (and the server cancelled) when the file opened
-        anyway, or when a read-only open found it already open for editing.
+        (`get_feature_definition`, `get_sketch`). References on a network host that
+        doesn't answer refuse the open (`host_unreachable`) unless
+        `missing_references` is set. Needs: the file on disk (a vault file must be
+        checked out). Changes: opens the document; nothing is written. Returns:
+        `model` with `title`, `type`, `path`, `configuration` and `read_only` (read
+        back from SolidWorks); `summary` of its tree (`features`, `by_type`, the
+        `last` 5, a part's `bodies`); `open_documents` (those with a window: `title`,
+        `type`, `active`, `modified`); `references` (any `missing`, `unreachable`,
+        `skipped`); and a `warning` quoting a dialog SolidWorks showed (and the
+        server cancelled) when the file opened anyway, when a read-only open found
+        it already open for editing, or when references are missing.
 
         Args:
             input_data: The file. `file_path` (.sldprt, .sldasm or .slddrw) is
-                required; `read_only` is off.
+                required; `read_only` is off; `missing_references` is unset.
 
         Returns:
             dict[str, Any]: The opened document.
         """
         input_data = normalize_input(input_data, OpenModelInput)
+        # "ask": refused, nothing opened, when SolidWorks would wait on a
+        # network host that doesn't answer (GlauCO: 220 s a file).
+        choice = input_data.missing_references or "ask"
         if input_data.read_only:
             require_capability(
                 adapter,
@@ -3367,14 +3450,20 @@ async def register_modeling_tools(
                 "opened. Open it without read_only, and don't save it.",
             )
             result = await adapter.open_model_read_only(
-                input_data.file_path, list_documents=True, summarize=True
+                input_data.file_path,
+                list_documents=True,
+                summarize=True,
+                missing_references=choice,
             )
         else:
             result = await adapter.open_model(
-                input_data.file_path, list_documents=True, summarize=True
+                input_data.file_path,
+                list_documents=True,
+                summarize=True,
+                missing_references=choice,
             )
 
-        require_success(result, context="Failed to open model")
+        require_success(result, context="Failed to open model", with_data=True)
         model = result.data
         title = _result_value(model, "title", "name", default=input_data.file_path)
         model_type = _result_value(model, "type", default="Part")
@@ -3419,6 +3508,11 @@ async def register_modeling_tools(
                 "not read-only: saving would write the file. Close it first "
                 "(close_model) to open it read-only."
             )
+        found = metadata.get("reference_check") if isinstance(metadata, dict) else None
+        if isinstance(found, dict):
+            reply["references"], note = _references_reply(found)
+            if note:
+                warnings.append(note)
         if warnings:
             reply["warning"] = " ".join(warnings)
         return reply

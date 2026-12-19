@@ -7,6 +7,7 @@ when SolidWorks is not available.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import math
 import os
@@ -488,6 +489,9 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         # Documents loaded without a window (path -> title, modified, used_by);
         # tests put leftovers of a closed assembly here.
         self._hidden_documents: dict[str, dict[str, Any]] = {}
+        # Test hook: what open_model's reference check finds per path
+        # (missing, unreachable, ...); none missing for any other.
+        self._reference_checks: dict[str, dict[str, Any]] = {}
         # Test hook: open_model titles documents without their extension, as
         # SolidWorks does when Windows hides known file extensions, so a part
         # and an assembly of one name share a title.
@@ -687,6 +691,7 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Mock opening a SolidWorks model.
 
@@ -695,6 +700,11 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             list_documents (bool): Also give ``metadata["open_documents"]``.
             summarize (bool): Also give ``metadata["contents"]``: the mock's
                 feature rows and, for a part, its body names.
+            missing_references (str | None): Also give
+                ``metadata["reference_check"]``: ``_reference_checks``' entry
+                for the path, or none missing. ``"ask"`` refuses one that
+                lists unreachable files, as the live adapter does; ``"skip"``
+                with something missing adds what it would have skipped.
 
         Returns:
             AdapterResult[SolidWorksModel]: The result produced by the operation.
@@ -726,6 +736,13 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                 status=AdapterResultStatus.ERROR,
                 error=f"Unsupported file type: {file_path}",
             )
+        found = (
+            self._mock_reference_check(file_path, model_type, missing_references)
+            if missing_references is not None
+            else None
+        )
+        if isinstance(found, AdapterResult):
+            return found
 
         # Create mock model
         model_name = file_path.split("/")[-1].split("\\")[-1]
@@ -772,9 +789,52 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                     ),
                 }
             }
+        if found is not None:
+            result.metadata = {**(result.metadata or {}), "reference_check": found}
         if list_documents:
             _with_open_documents(result, self._models, self._current_model)
         return result
+
+    def _mock_reference_check(
+        self, file_path: str, model_type: str, choice: str
+    ) -> dict[str, Any] | AdapterResult[SolidWorksModel]:
+        """What the live pre-check would say (``_reference_checks``), or its refusal."""
+        from .solidworks import reference_check
+
+        found: dict[str, Any] = {
+            "references": 0,
+            "missing": [],
+            "unreachable": [],
+            "unreachable_hosts": [],
+            "holds_missing": [],
+            "search_folders_unreachable": [],
+            "seconds": 0.0,
+            **copy.deepcopy(self._reference_checks.get(file_path, {})),
+        }
+        refused = reference_check.refusal(found, None if choice == "ask" else choice)
+        if refused is not None:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=refused,
+                data={"reference_check": found},
+            )
+        absent = [
+            {"path": e["path"], "reason": reason}
+            for reason, entries in (
+                ("missing", found["missing"]),
+                ("host_unreachable", found["unreachable"]),
+            )
+            for e in entries
+        ]
+        if choice == "skip" and absent:
+            found["skipped"] = {
+                "mode": {"Assembly": "large_design_review", "Drawing": "detailing"}.get(
+                    model_type, "normal"
+                ),
+                "not_loaded": absent,
+                "settings_changed": {},
+            }
+        return found
 
     async def open_model_read_only(
         self,
@@ -782,6 +842,7 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Mock opening a model read-only: ``open_model``, marked read-only.
 
@@ -793,7 +854,10 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             "read_only"
         )
         result = await self.open_model(
-            file_path, list_documents=list_documents, summarize=summarize
+            file_path,
+            list_documents=list_documents,
+            summarize=summarize,
+            missing_references=missing_references,
         )
         if result.is_success and result.data is not None:
             result.data.properties = {
@@ -2215,6 +2279,9 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                 "references": references,
                 "count": len(references),
                 "missing": [r["path"] for r in references if not r["exists"]],
+                # The mock asks no network host.
+                "unreachable": [],
+                "unreachable_hosts": [],
             },
         )
 

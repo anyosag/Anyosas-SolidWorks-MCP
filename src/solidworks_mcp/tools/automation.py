@@ -1093,7 +1093,7 @@ _ANSWERS: dict[str, tuple[str, ...]] = {
     "list_equations": ("data.equations",),
     "list_open_documents": ("documents",),
     "list_save_bodies": ("features",),
-    "list_references": ("data.references", "data.missing"),
+    "list_references": ("data.references", "data.missing", "data.unreachable"),
     "list_available_materials": ("data",),
     "get_custom_properties": ("data.properties",),
     "get_feature_definition": ("data.parameters", "data.dimensions"),

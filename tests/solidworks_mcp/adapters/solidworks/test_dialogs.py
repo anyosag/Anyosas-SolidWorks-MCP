@@ -15,6 +15,7 @@ from solidworks_mcp.adapters.solidworks.dialogs import (
     DialogWatchdog,
     describe_dialog,
     find_modal_dialogs,
+    low_memory_dialog,
     patience_for,
     post_cancel,
     post_close,
@@ -446,3 +447,38 @@ def test_watchdog_thread_cancels_a_dialog(
     assert DIALOG not in user32.windows
     assert [d.actions for d in handled] == [["cancel"]]
     assert watchdog._thread is None
+
+
+#: SolidWorks' low-memory box, 2026-12-19 (a task dialog: its text reads
+#: through UI Automation).
+LOW_MEMORY_TEXT = (
+    "Your system is running critically low on committed memory. Do you want "
+    "to continue?"
+)
+
+
+def test_the_low_memory_box_is_found_and_others_are_not(
+    user32: FakeUser32, window: SolidWorksWindow
+) -> None:
+    _save_prompt(user32)
+    assert low_memory_dialog(window, user32) is None
+
+    user32.add(0x5000, SW_PID, title="SOLIDWORKS Design", class_name="#32770")
+    user32.add(0x5001, SW_PID, class_name="DirectUIHWND", parent=0x5000)
+    found = low_memory_dialog(
+        window, user32, lambda _hwnd: ([LOW_MEMORY_TEXT], ["Yes", "No"])
+    )
+
+    assert found is not None and found.low_memory
+    assert found.title == "SOLIDWORKS Design"
+    assert found.buttons == ["Yes", "No"]
+    assert low_memory_dialog(window, user32) is None  # its text unread
+    assert DialogInfo(hwnd=1, title="Out of memory").low_memory
+    assert not DialogInfo(hwnd=1, title="SOLIDWORKS", texts=["Save?"]).low_memory
+
+
+def test_no_modal_dialog_reads_nothing(user32: FakeUser32) -> None:
+    user32.windows[FRAME].enabled = True
+    window = SolidWorksWindow(FRAME, user32)
+
+    assert low_memory_dialog(window, user32, lambda _h: pytest.fail()) is None

@@ -37,6 +37,18 @@ def inner() -> AsyncMock:
     return adapter
 
 
+async def test_the_reference_choice_goes_on_when_given(inner: AsyncMock) -> None:
+    breaker = CircuitBreakerAdapter(adapter=inner)
+
+    await breaker.open_model("C:/a.SLDASM", missing_references="skip")
+    await breaker.open_model_read_only("C:/a.SLDASM", missing_references="ask")
+
+    assert inner.open_model.await_args == call("C:/a.SLDASM", missing_references="skip")
+    assert inner.open_model_read_only.await_args == call(
+        "C:/a.SLDASM", missing_references="ask"
+    )
+
+
 async def test_what_a_closed_assembly_held_goes_on_when_asked(inner: AsyncMock) -> None:
     breaker = CircuitBreakerAdapter(adapter=inner)
 

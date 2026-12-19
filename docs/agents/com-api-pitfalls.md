@@ -33,9 +33,14 @@ import win32com.client as _win32com
 
 null_callout = _win32com.VARIANT(pythoncom.VT_DISPATCH, None)
 model.Extension.SelectByID2(
-    "", "EDGE", x, y, z,
-    append, mark,
-    null_callout,   # <- NOT plain None
+    "",
+    "EDGE",
+    x,
+    y,
+    z,
+    append,
+    mark,
+    null_callout,  # <- NOT plain None
     0,
 )
 ```
@@ -57,14 +62,16 @@ The same issue occurs for `FACE`, `EDGE`, `VERTEX`, and other entity types.
 ```python
 import math
 
-fm = model.FeatureManager          # IFeatureManager (property access, no parens)
+fm = model.FeatureManager  # IFeatureManager (property access, no parens)
 feature = fm.InsertFeatureChamfer(
-    1,                             # Options
-    1,                             # ChamferType = swChamferEqualDistance
-    distance_m,                    # Width in metres
-    math.pi / 4,                   # Angle (45 degrees)
-    0.0,                           # OtherDist (unused for equal-distance)
-    0.0, 0.0, 0.0,                 # VertexChamDist1, 2, 3 (unused)
+    1,  # Options
+    1,  # ChamferType = swChamferEqualDistance
+    distance_m,  # Width in metres
+    math.pi / 4,  # Angle (45 degrees)
+    0.0,  # OtherDist (unused for equal-distance)
+    0.0,
+    0.0,
+    0.0,  # VertexChamDist1, 2, 3 (unused)
 )
 ```
 
@@ -85,7 +92,7 @@ find nearby entities; without it, the edge does not exist in the selection index
 feature operation:
 
 ```python
-model.ForceRebuild3(True)   # True = top-level only (faster); False = deep rebuild
+model.ForceRebuild3(True)  # True = top-level only (faster); False = deep rebuild
 model.Extension.SelectByID2("", "EDGE", x, y, z, False, 0, null_callout, 0)
 ```
 
@@ -106,10 +113,10 @@ Edge objects do not have a tessellation method accessible via late binding.
 `curve.Evaluate2(t, 0)` to sample points.
 
 ```python
-params = edge.GetCurveParams2    # property — no ()
-curve  = edge.GetCurve           # property — no ()
+params = edge.GetCurveParams2  # property — no ()
+curve = edge.GetCurve  # property — no ()
 t0, t1 = float(params[0]), float(params[1])
-pt = curve.Evaluate2((t0 + t1) / 2, 0)   # midpoint
+pt = curve.Evaluate2((t0 + t1) / 2, 0)  # midpoint
 ```
 
 But prefer `SelectByID2` with coordinates over body traversal — it is faster and more reliable.
@@ -128,12 +135,12 @@ invoke the returned value (a string, tuple, etc.) as a function.
 
 ```python
 # WRONG
-title = model.GetTitle()     # TypeError: 'str' is not callable
+title = model.GetTitle()  # TypeError: 'str' is not callable
 params = edge.GetCurveParams2()  # TypeError: 'tuple' is not callable
 
 # CORRECT
-title = model.GetTitle       # returns the string directly
-params = edge.GetCurveParams2    # returns the tuple directly
+title = model.GetTitle  # returns the string directly
+params = edge.GetCurveParams2  # returns the tuple directly
 ```
 
 **Rule:** Any SW method with no parameters must be accessed **without** `()`.
@@ -178,7 +185,9 @@ rev = adapter.swApp.RevisionNumber
 major = int(str(rev).split(".")[0])
 
 if major >= 33:
-    result_code = model.FeatureFillet3(radius_m, True, 0, False, 0, 0, None, False, False)
+    result_code = model.FeatureFillet3(
+        radius_m, True, 0, False, 0, 0, None, False, False
+    )
     if not result_code:
         raise Exception("FeatureFillet3 returned 0")
     # Feature exists but IFeature reference is not available; name defaults to "Fillet"
@@ -244,9 +253,7 @@ to Y=+10 but Direction 2 is not cut.
 `both_directions=True`:
 
 ```python
-await adapter.create_cut_extrude(
-    ExtrusionParameters(end_condition="ThroughAllBoth")
-)
+await adapter.create_cut_extrude(ExtrusionParameters(end_condition="ThroughAllBoth"))
 ```
 
 The adapter builds this as a double-ended cut (`Sd=False`, `T1=T2=swEndCondThroughAll`).
@@ -344,7 +351,7 @@ The last row is the dangerous one: nothing raises, so it reads as a clean result
 ```python
 # WRONG — ToolsCheckInterference2 is a Sub; there is no return value to read.
 raw = model.ToolsCheckInterference2(0, None, coincident, missing, missing)
-count = int(raw[0]) if raw else 0     # -> 0, i.e. "no interference", always
+count = int(raw[0]) if raw else 0  # -> 0, i.e. "no interference", always
 ```
 
 An inspection routine that always answers "nothing found" is worse than one that
@@ -363,7 +370,7 @@ try:
     count = int(manager.GetInterferenceCount() or 0)
     interferences = manager.GetInterferences() if count else None
 finally:
-    manager.Done()      # leaves the assembly out of interference-display mode
+    manager.Done()  # leaves the assembly out of interference-display mode
 ```
 
 Measured on the same two assemblies: two coincident copies of a 32000 mm³ block gave
@@ -422,9 +429,9 @@ opposite direction.
 ```python
 item = sw_type_info.flagged(raw_interference, "IInterference")
 
-volume_m3 = item.Volume                 # property, cubic metres
-component_count = item.GetComponentCount()   # method, takes ()
-components = item.Components            # property — no (), and not GetComponents()
+volume_m3 = item.Volume  # property, cubic metres
+component_count = item.GetComponentCount()  # method, takes ()
+components = item.Components  # property — no (), and not GetComponents()
 
 for component in components:
     name = sw_type_info.flagged(component, "IComponent2").Name2
@@ -461,7 +468,7 @@ step. Measured on SW 2025:
 and that the file exists rather than trusting the first non-empty string:
 
 ```python
-for index in (10, 1, 0, 2, 3):        # drawing; use (8, …) part, (9, …) assembly
+for index in (10, 1, 0, 2, 3):  # drawing; use (8, …) part, (9, …) assembly
     template = app.GetUserPreferenceStringValue(index)
     if template and template.lower().endswith(".drwdot") and os.path.exists(template):
         break
@@ -502,6 +509,7 @@ the return value:
 ```python
 def _byref_int():
     return win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+
 
 opened = app.OpenDoc6(path, doc_type, 1, "", _byref_int(), _byref_int())
 if not opened:
@@ -607,11 +615,14 @@ actually remove material:
 
 ```python
 feature = model.FeatureManager.InsertFeatureChamfer(
-    1,           # Options
-    1,           # ChamferType = equal distance
+    1,  # Options
+    1,  # ChamferType = equal distance
     width_m,
     math.pi / 4,
-    0.0, 0.0, 0.0, 0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
 )
 if not feature:
     raise Exception("InsertFeatureChamfer returned None")
@@ -625,7 +636,9 @@ immediately before and after the call:
 mp_before = await adapter.get_mass_properties()
 # ... make the FeatureChamferType call ...
 mp_after = await adapter.get_mass_properties()
-assert mp_after.data.volume < mp_before.data.volume  # was NOT true for FeatureChamferType
+assert (
+    mp_after.data.volume < mp_before.data.volume
+)  # was NOT true for FeatureChamferType
 ```
 
 **General lesson:** for any feature-creation call whose only observable signal is "did the
@@ -660,10 +673,12 @@ computing the *expected* volume for the specific edge being targeted and compari
 
 ```python
 # Expected volume removed chamfering a circular edge of radius r by width w:
-expected_hole_rim = math.pi * (((r + w) ** 3 - r**3) / 3.0 - r * r * w)   # ≈ 2.29 mm³ for r=2.75, w=0.5
+expected_hole_rim = math.pi * (
+    ((r + w) ** 3 - r**3) / 3.0 - r * r * w
+)  # ≈ 2.29 mm³ for r=2.75, w=0.5
 
 # Expected volume removed chamfering ONE straight edge of length L by width w:
-expected_straight_edge = 0.5 * w * w * L                                   # = 3.75 mm³ for L=30, w=0.5
+expected_straight_edge = 0.5 * w * w * L  # = 3.75 mm³ for L=30, w=0.5
 
 # Measured delta matched expected_straight_edge almost exactly (3.7500 mm³) —
 # proof the "hole rim" coordinate had actually chamfered the block's outer
@@ -684,7 +699,9 @@ has no equivalent boundary ambiguity:
 
 ```python
 model.Extension.SelectByID2("", "FACE", x, y, z, False, 0, null_callout, 0)
-feature = model.FeatureManager.InsertFeatureChamfer(1, 1, width_m, math.pi / 4, 0.0, 0.0, 0.0, 0.0)
+feature = model.FeatureManager.InsertFeatureChamfer(
+    1, 1, width_m, math.pi / 4, 0.0, 0.0, 0.0, 0.0
+)
 ```
 
 This project's adapter (`_parse_edge_spec` in `features.py`) now supports a `"face:x,y,z"`
@@ -830,11 +847,11 @@ marshals as `VT_NULL`, which SolidWorks rejects — the same family as pitfall #
 **Fix:** create one from the selection manager and reuse it for every entity:
 
 ```python
-sel_mgr = model.SelectionManager            # flag CreateSelectData / GetSelectedObjectCount2
+sel_mgr = model.SelectionManager  # flag CreateSelectData / GetSelectedObjectCount2
 data = sel_mgr.CreateSelectData()
-model.ClearSelection2(True)                 # unless appending
-for edge in face.GetEdges():                # flag Select4 on each edge
-    edge.Select4(True, data)                # True = append to the set being built
+model.ClearSelection2(True)  # unless appending
+for edge in face.GetEdges():  # flag Select4 on each edge
+    edge.Select4(True, data)  # True = append to the set being built
 ```
 
 Also note, from the same investigation: every `IBody2`/`IFace2`/`IEdge`/`ICurve`
@@ -862,10 +879,14 @@ objects anyway):
 from win32com.client import VARIANT
 import pythoncom
 
-feats, codes, warns = (VARIANT(pythoncom.VT_BYREF | pythoncom.VT_VARIANT, None) for _ in range(3))
-ext.GetWhatsWrong(feats, codes, warns)        # feats.value: tuple of IFeature, codes.value: swFeatureError_e
+feats, codes, warns = (
+    VARIANT(pythoncom.VT_BYREF | pythoncom.VT_VARIANT, None) for _ in range(3)
+)
+ext.GetWhatsWrong(
+    feats, codes, warns
+)  # feats.value: tuple of IFeature, codes.value: swFeatureError_e
 is_warning = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_BOOL, False)
-code = feature.GetErrorCode2(is_warning)      # is_warning.value: bool
+code = feature.GetErrorCode2(is_warning)  # is_warning.value: bool
 ```
 
 `_byref_variant()` / `_byref_bool()` in `solidworks/io.py` build these (with a
@@ -1933,6 +1954,55 @@ SOLIDWORKS 2026 (`tests/scripts/probe_aggrewell_fixes.py`, `same_title`,
 Free a save's target only by closing a document whose `GetPathName` *is* the
 target (`saving.close_holder`). Compare documents by path, not title, when
 reading back an activation or marking the active one in a list.
+
+## 66. Old team files: unitless dimensions, dead shares, a box that won't cancel
+
+From the GlauCO session's read-only pass over 63 old files (2026-12-19). None
+of the fixes below is checked live yet; `tests/scripts/probe_glauco_findings.py`
+checks them.
+
+- **A revolution count read as millimetres.** A Thread feature's (`SweepThread`)
+  D5 came back as 3000 "mm" on a thread of 3 turns (2000, 2250 for 2 and 2.25):
+  the unit came only from `IDimension.GetType()`, and a type it doesn't name
+  (`swDimensionParamTypeUnknown`, -1, or no answer) was taken as a length.
+  `io.dimension_kind` now checks such a dimension, and a length too: an
+  unnamed one whose `IDisplayDimension.GetType()` is angular
+  (`swAngularDimension` 3, `swAngularOrdinateDimension` 16) is an angle, and
+  one whose `Value` (document units) equals its `SystemValue` (metres or
+  radians) is a plain `number` with no unit, unless the part's length unit is
+  the metre. Which of -1 and 0 SolidWorks gives the revolution count is what the
+  probe reads.
+- **References on a share that doesn't answer.** Every file call on such a path
+  waits for Windows' SMB timeouts: `list_references` and `open_model` stalled
+  about 220 s a call, and an assembly with two such parts took 870 s to open
+  while SolidWorks searched. `utils.share_hosts` asks each host on its SMB port
+  (445) with a 2 s timeout before anything looks at a file there; a drive
+  letter mapped to a share counts (`WNetGetConnectionW`).
+  `GetDocumentDependencies2` with `traverse` on opens every referenced file, so
+  `references.walk_references` reads one document at a time (traverse off),
+  skipping files on dead hosts. `open_model` refuses such an open unless
+  `missing_references` says `skip` or `search`.
+- **Skipping the search.** No single option stops SolidWorks trying a
+  reference's saved path, so `missing_references: "skip"`
+  (`reference_check.open_skipping`) keeps SolidWorks from needing the files:
+  an assembly opens in Large Design Review (`IDocumentSpecification.ViewOnly`
+  through `OpenDoc7`: nothing loaded) and `IAssemblyDoc.SelectiveOpen(True,
+  False)` loads the components selected with `IComponent2.Select4` (those whose
+  files are there); a drawing opens in detailing mode
+  (`IDocumentSpecification.DetailingMode`). For that open, "Search file
+  locations for external references" (`swUseFolderSearchRules`) is off and
+  "Load referenced documents" (`swLoadExternalReferences`) is None, both put
+  back after. `SetUserPreferenceToggle` returns nothing (`VT_VOID` in the type
+  library), so only an exception says it failed;
+  `SetUserPreferenceIntegerValue` returns False.
+- **The low-memory box.** "Your system is running critically low on committed
+  memory... Do you want to continue?" (`SOLIDWORKS Design`, Yes and No, no
+  Cancel) ignores Esc and `WM_CLOSE`, so the dialog watchdog can't cancel it,
+  and SolidWorks opens one more for each command it refuses: 28 were stacked.
+  The adapter now looks for it before each call (Win32 and UI Automation, only
+  while a modal dialog disables the frame) and refuses the call
+  (`solidworks_low_memory`) with the box quoted. Pressing No for it is
+  SolidWorks' own advice; whether the watchdog may is the user's decision.
 
 ---
 
