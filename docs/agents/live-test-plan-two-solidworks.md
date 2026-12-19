@@ -3,7 +3,9 @@
 Checks `SOLIDWORKS_MCP_SOLIDWORKS_PID` (runbook #16 in `CLAUDE.md`,
 `adapters/solidworks/instances.py`) on real SolidWorks. The unit tests fake
 the running object table (ROT); what only a live run can show is listed
-under [What this plan settles](#what-this-plan-settles). Not run yet.
+under [What this plan settles](#what-this-plan-settles). The attach-only
+checks ran on 2026-12-19 ([results](#run-on-2026-12-19)); the steps with two
+SolidWorks haven't run yet.
 
 ## Before starting
 
@@ -140,6 +142,27 @@ reads and is ended. Run the census command above first, then a test entry
 3. a process that runs but isn't SolidWorks (Explorer's), then one that
    isn't running: each fails at once with `solidworks_unavailable` saying
    which.
+
+### Run on 2026-12-19
+
+On SolidWorks 34392, started directly (it had `SolidWorks_PID_34392` and held
+the shared entry). Scripts drove the adapter as a server does, with session
+files in a scratch folder; no MCP entries were used:
+
+- **1, its own process id:** passed. It bound through its own entry in
+  0.031 s and, with that entry hidden from the census, through the shared
+  entry in 0.037 s, after `GetProcessID` answered 34392 in 0.007 s. Both found
+  frame window 200016, of process 34392, and wrote `solidworks_pid: 34392` in
+  the session file, which disconnect removed.
+- **2, `auto`:** not run as written. Two live servers (3060 and 17672) were
+  bound to 34392, so `auto` refused in 0.01 s with `solidworks_unavailable`
+  naming both, as step 5 expects. Taking a free SolidWorks is still to check.
+- **3, a wrong process:** passed. For process 4 (System) the error said it
+  isn't SolidWorks; for 999996 it said that process isn't running, and listed
+  34392. Each took 0.01 s and bound nothing.
+
+Still to run: the steps with two SolidWorks, and these three through an MCP
+entry with `get_model_info`.
 
 ## What this plan settles
 

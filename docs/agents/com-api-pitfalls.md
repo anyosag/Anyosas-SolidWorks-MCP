@@ -1950,6 +1950,18 @@ SolidWorks' process id, or to `auto`, the server found no SolidWorks to bind.
   directly had one. How 43888 was started wasn't recorded. Start a second
   SolidWorks directly for an agent; the live plan checks the rule once more.
 
+**Checked live** (2026-12-19, SolidWorks 34392, attach-only, no documents):
+binding either entry gives that session's working `ISldWorks`. The shared
+entry's `GetProcessID` answered 34392 in 0.007 s, and its `Frame` window
+(200016) belongs to process 34392. A server pinned to 34392 connected through
+`SolidWorks_PID_34392` in 0.031 s and, with that entry hidden from its census,
+through the shared entry in 0.037 s: the same window, revision 34.4.1. Not
+seen live yet: a SolidWorks that really has no entry of its own (19204 exited
+before it could be checked), and two SolidWorks at once. A script that reads
+`Frame` from a freshly bound entry must flag it `ISldWorks` first, as connect
+does: unflagged, pywin32 calls the `IFrame` it returns and gets "Member not
+found" (the shape of #12).
+
 **What the server does** (`adapters/solidworks/instances.py`):
 
 - lists the `SLDWORKS.exe` processes through Win32 (a toolhelp snapshot, no
