@@ -878,9 +878,10 @@ class _ComSessionCoordinator:
         """Bind SolidWorks process ``pid`` (``SOLIDWORKS_MCP_SOLIDWORKS_PID=<pid>``).
 
         A process still starting gets up to 8 tries a second apart to
-        register. One that isn't running fails at once, and so does one that
-        has no entry of its own while another SolidWorks holds the shared
-        entry: that won't change until the other closes. Never starts one.
+        register. One that isn't running or isn't SolidWorks fails at once,
+        and so does one that has no entry of its own while another SolidWorks
+        holds the shared entry: that won't change until the other closes.
+        Never starts one.
 
         Raises:
             InstanceUnavailable: It isn't running, isn't SolidWorks, or can't
@@ -895,7 +896,7 @@ class _ComSessionCoordinator:
             if app is not None:
                 return self._bound(app, pid)
             held_elsewhere = census.holder not in (0, pid)
-            if held_elsewhere or not processes.alive(pid):
+            if held_elsewhere or census.not_solidworks(pid) or not processes.alive(pid):
                 break
             await asyncio.sleep(1.0)
         raise InstanceUnavailable(pinned_message(pid, census, processes.alive(pid)))

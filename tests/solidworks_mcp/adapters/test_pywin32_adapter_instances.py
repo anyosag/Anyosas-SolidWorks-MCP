@@ -324,6 +324,7 @@ async def test_a_running_process_that_is_not_solidworks_is_refused_at_once(
     with pytest.raises(SolidWorksMCPError, match="isn't SolidWorks"):
         await server.connect()
 
+    assert sleeps == []  # it won't become SolidWorks
     assert machine.rot.bound == []
 
 

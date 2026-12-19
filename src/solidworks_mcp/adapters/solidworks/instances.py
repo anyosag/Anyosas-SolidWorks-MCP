@@ -283,6 +283,10 @@ class Census:
         """The listed SolidWorks this server can't bind."""
         return set() if self.listed is None else self.listed - self.reachable
 
+    def not_solidworks(self, pid: int) -> bool:
+        """Whether process ``pid`` is known not to be a SolidWorks (it may not run)."""
+        return self.listed is not None and pid not in self.listed | set(self.named)
+
 
 def pick_free(
     running: Iterable[int],
@@ -389,7 +393,7 @@ def pinned_message(pid: int, census: Census, alive: bool) -> str:
             else " No SolidWorks is running now."
         )
         return f"{head} no SolidWorks with that process id is running.{running} {fix}"
-    if census.listed is not None and pid not in census.listed | set(census.named):
+    if census.not_solidworks(pid):
         return f"{head} process {pid} isn't SolidWorks (SLDWORKS.exe). {fix}"
     if census.holder and census.holder != pid:
         return (
