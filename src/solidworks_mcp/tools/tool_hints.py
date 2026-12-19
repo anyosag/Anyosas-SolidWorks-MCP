@@ -133,6 +133,7 @@ TOOL_HINTS: dict[str, ToolHints] = {
     "describe_tool_inputs": _reads("Describe Tool Inputs"),
     "enable_tool_groups": _sets("Enable Tool Groups"),
     "reset_circuit_breaker": _sets("Reset Circuit Breaker"),
+    "server_info": _reads("Server Version"),
     "set_solidworks_window": _sets("Minimize or Restore SolidWorks"),
     "lookup_api_method": _reads("Look Up API Method"),
     "lookup_api_interface": _reads("Look Up API Interface"),

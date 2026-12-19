@@ -270,6 +270,7 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "describe_tool_inputs": _STABLE,
     "enable_tool_groups": _STABLE,
     "reset_circuit_breaker": _STABLE,
+    "server_info": _STABLE,
     "set_solidworks_window": _STABLE,
     # sketching
     "add_arc": _STABLE,

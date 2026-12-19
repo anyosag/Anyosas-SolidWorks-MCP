@@ -208,6 +208,43 @@ new and changed tools show up in the same conversation.
 - The relay's own code (`relay.py`) is the only change that still needs a
   Claude restart.
 
+## Which Version Is a Session's Server Running?
+
+The server reports its release version plus the git commit of the checkout
+it runs from, for example `1.7.0+737.gb4d6d1f`: release `1.7.0`, commit
+`b4d6d1f`, the 737th commit in its history. Every merge to `main` adds
+commits, so the number grows with each merge and nobody edits a version by
+hand. `.dirty` at the end means the package's files differ from that commit
+(uncommitted edits in `src/solidworks_mcp`). An installed copy with no git
+checkout reports the release version alone, and one where git isn't on the
+`PATH` leaves out the number (`1.7.0+gb4d6d1f`).
+
+Three places show it:
+
+- **Ask Claude** "which SolidWorks MCP version is running?". It calls the
+  `server_info` tool (always listed; it needs no SolidWorks), which returns
+  the `version`, `commit`, `branch`, `dirty`, `commit_date`, `commits`,
+  `started_at`, `python`, `pid` and `path` of the server now running. When the
+  checkout has moved to another commit since the server started, it adds
+  `checkout_head`, the commit a reload or restart would run.
+- **The server log** has one line at each start, for example
+  `Starting SolidWorks MCP Server 1.7.0+737.gb4d6d1f (main, 2026-12-15T21:53:51-05:00) from C:\...\SolidworksMCP-python`.
+  With hot reload, the relay adds `reloaded; version ...` after each reload,
+  and the `reload_mcp_server` reply ends with `It now runs version ...`.
+- **The MCP handshake** (`serverInfo.version` in the `initialize` reply).
+  A client reads it once, when it connects, so after a hot reload it still
+  shows the first server's version; `server_info` shows the current one.
+
+To compare with the checkout, run `git -C <checkout> log -1 --oneline` there:
+the short commit id is the one after `.g`. With hot reload, the server
+restarts only when files under `src/solidworks_mcp` change, so after a merge
+that changed only docs or tests it still reports the earlier commit, whose
+server code is the same (`server_info` gives the new one as `checkout_head`).
+
+The release version itself (`1.7.0`) changes only for a release, in
+`pyproject.toml` and `server.json`: `python src/utils/bump_version.py 1.8.0`
+sets both.
+
 ## Troubleshooting
 
 ### `claude` command is not found

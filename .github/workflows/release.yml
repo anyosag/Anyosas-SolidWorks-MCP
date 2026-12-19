@@ -22,14 +22,14 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Check the tag matches pyproject.toml, version.py and server.json
+      # version.py reads its version from pyproject.toml, so it can't disagree.
+      - name: Check the tag matches pyproject.toml and server.json
         run: |
           tag="${GITHUB_REF_NAME#v}"
           py=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          vp=$(python -c "import re; print(re.search(r'__version__ = \"(.+)\"', open('src/solidworks_mcp/version.py').read())[1])")
           sj=$(python -c "import json; d=json.load(open('server.json')); print(d['version'], d['packages'][0]['version'])")
-          echo "tag=$tag pyproject=$py version.py=$vp server.json=$sj"
-          [ "$tag" = "$py" ] && [ "$tag" = "$vp" ] && [ "$sj" = "$tag $tag" ] || { echo "::error::version mismatch"; exit 1; }
+          echo "tag=$tag pyproject=$py server.json=$sj"
+          [ "$tag" = "$py" ] && [ "$sj" = "$tag $tag" ] || { echo "::error::version mismatch"; exit 1; }
 
       - name: Build sdist and wheel
         run: |

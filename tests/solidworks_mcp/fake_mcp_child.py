@@ -2,6 +2,7 @@
 
 Environment:
     FAKE_TOOL: the one tool name tools/list returns (default "tool_a").
+    FAKE_VERSION: the serverInfo.version initialize answers with (none if unset).
     FAKE_FAIL: "1" exits at once, so the relay sees a server that can't start.
     FAKE_MUTE: "1" never answers initialize.
     FAKE_INIT_DELAY: seconds to wait before answering initialize.
@@ -51,13 +52,10 @@ for raw in sys.stdin:
     if method == "initialize":
         time.sleep(float(os.environ.get("FAKE_INIT_DELAY", "0")))
         send({"jsonrpc": "2.0", "method": "notifications/message", "params": {}})
-        send(
-            {
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "result": {"serverInfo": {"name": TOOL}},
-            }
-        )
+        info = {"name": TOOL}
+        if os.environ.get("FAKE_VERSION"):
+            info["version"] = os.environ["FAKE_VERSION"]
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"serverInfo": info}})
     elif method == "tools/list":
         send(
             {"jsonrpc": "2.0", "id": request_id, "result": {"tools": [{"name": TOOL}]}}

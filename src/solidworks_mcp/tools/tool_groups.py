@@ -83,6 +83,7 @@ CORE_TOOLS = frozenset(
         "set_solidworks_window",
         "enable_tool_groups",
         "describe_tool_inputs",
+        "server_info",
         # exports and batching
         "export_step",
         "export_stl",

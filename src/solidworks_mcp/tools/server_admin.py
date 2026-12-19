@@ -6,6 +6,7 @@ restores the SolidWorks window (keep-solidworks-minimized).
 ``enable_tool_groups`` lists more tool groups mid-session (``tool_groups.py``),
 and ``describe_tool_inputs`` gives a tool's input fields in full, since the
 listed schemas cut each field's description short (``schema_compaction.py``).
+``server_info`` says which code the server runs (``build_info.py``).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from fastmcp.utilities.json_schema import dereference_refs
 from pydantic import Field
 
 from ..adapters.base import SolidWorksAdapter
+from ..build_info import build_info, current_head
 from .input_compat import CompatInput
 from .schema_compaction import compact_schema
 from .tool_boundary import (
@@ -263,4 +265,25 @@ async def register_server_admin_tools(
             "data": {"tools": schemas},
         }
 
-    return 4
+    @mcp.tool()
+    async def server_info() -> dict[str, Any]:
+        """Say which code this MCP server runs: version, git commit, branch.
+
+        Use it when asked which version a session runs, or to check the server
+        picked up a merge. Needs no SolidWorks. Read-only. Returns: `data` with
+        `version`, `commit`, `branch`, `dirty`, `commit_date`, `commits`,
+        `started_at`, `python`, `pid`, `path`; `checkout_head` when the checkout
+        has moved on since the server started.
+        """
+        info = build_info()
+        data = info.as_dict()
+        message = f"SolidWorks MCP server {info.version}"
+        head = current_head(info.path) if info.commit else None
+        if head and head != info.commit:
+            data["checkout_head"] = head
+            message += (
+                f"; its checkout is now at {head}, which a reload or restart would run"
+            )
+        return {"status": "success", "message": message, "data": data}
+
+    return 5

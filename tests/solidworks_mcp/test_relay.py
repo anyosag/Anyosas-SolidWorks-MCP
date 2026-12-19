@@ -155,6 +155,47 @@ def test_reload_tool_swaps_the_server_and_says_the_list_changed(started, monkeyp
     assert len(notices) == 1  # the first server's, from the client's own handshake
 
 
+def test_the_reload_reply_names_the_new_servers_version(monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_TOOL", "tool_a")
+    monkeypatch.setenv("FAKE_VERSION", "1.7.0+736.gb4d6d1f")
+    relay, out = opened(stop_timeout=5.0)
+    try:
+        assert relay.server_version == "1.7.0+736.gb4d6d1f"
+        monkeypatch.setenv("FAKE_VERSION", "1.7.0+737.g0a1b2c3")
+        call(relay, 5, RELOAD_TOOL)
+        text = out.reply(5)["result"]["content"][0]["text"]
+    finally:
+        relay.close()
+
+    assert text.endswith("It now runs version 1.7.0+737.g0a1b2c3.")
+    assert relay.server_version == "1.7.0+737.g0a1b2c3"
+    assert "reloaded; version 1.7.0+737.g0a1b2c3" in capsys.readouterr().err
+    # The client's handshake answer is the first server's, as it was.
+    assert out.reply(0)["result"]["serverInfo"]["version"] == "1.7.0+736.gb4d6d1f"
+
+
+def test_a_server_without_a_version_is_reloaded_without_one(started):
+    relay, out = started
+    call(relay, 5, RELOAD_TOOL)
+    text = out.reply(5)["result"]["content"][0]["text"]
+    assert "version" not in text
+    assert relay.server_version is None
+
+
+def test_server_version_reads_only_a_string_version():
+    read = relay_module._server_version
+    assert read({"result": {"serverInfo": {"version": "1.7.0"}}}) == "1.7.0"
+    assert read({"result": {"serverInfo": {"version": 3}}}) is None
+    assert read({"result": {"serverInfo": "x"}}) is None
+    assert read({"result": []}) is None
+    assert read({"error": {}}) is None
+
+
+def test_server_version_is_none_without_a_server(monkeypatch):
+    relay = Relay([sys.executable, FAKE], Collector())
+    assert relay.server_version is None
+
+
 def test_reload_waits_for_a_call_in_flight(started):
     relay, out = started
     call(relay, 7, "slow", seconds=1.0)
