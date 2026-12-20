@@ -4,8 +4,8 @@ Checks `SOLIDWORKS_MCP_SOLIDWORKS_PID` (runbook #16 in `CLAUDE.md`,
 `adapters/solidworks/instances.py`) on real SolidWorks. The unit tests fake
 the running object table (ROT); what only a live run can show is listed
 under [What this plan settles](#what-this-plan-settles). The attach-only
-checks ran on 2026-12-19 ([results](#run-on-2026-12-19)); the steps with two
-SolidWorks haven't run yet.
+checks ran on 2026-12-19 ([results](#run-on-2026-12-19)), and so did the
+steps with two SolidWorks ([results](#run-with-two-solidworks-on-2026-12-19)).
 
 ## Before starting
 
@@ -161,8 +161,57 @@ files in a scratch folder; no MCP entries were used:
   isn't SolidWorks; for 999996 it said that process isn't running, and listed
   34392. Each took 0.01 s and bound nothing.
 
-Still to run: the steps with two SolidWorks, and these three through an MCP
-entry with `get_model_info`.
+Still to run: these three through an MCP entry with `get_model_info`.
+
+## Run with two SolidWorks on 2026-12-19
+
+No SolidWorks was running (34392 had been closed), so with the user's OK two
+were started directly from `SLDWORKS.exe`, 41 s apart: A, 26272 (frame
+397574), then B, 15400 (frame 2298378). Each had its own entry within 8 s,
+and both ran at once on this license (SOLIDWORKS Design Premium for
+Students 2026 SP4.1). B opened with a box that has only OK, "A journal file
+could not be created. Auto recover will not work. Another session of
+SOLIDWORKS may already be running on this machine."; its frame came up once
+OK was pressed. The branch's server (607a204) ran as T1 to T3, each started
+over stdio by a script acting as the MCP client (T3 with `--hot-reload`),
+not through Claude Code entries; the session files were the real ones.
+
+- **1:** passed. T3's session file named B.
+- **2:** passed. T1's file named A and T2's B. T2's snippet
+  `return app.GetProcessID();` returned 15400 (run 6 ms, call 0.70 s).
+- **3:** passed. T1 alone took 11.4 s, 5.5 s of it the first `create_part`
+  in that SolidWorks. Then T1 and T2 at once: T1 7.0 s, T2 11.5 s (its first
+  `create_part` in B 6.5 s), overlapping 7.0 s. No `active_document_changed`;
+  `verify_model` passed in both (8000 mm³); A listed only T1's part and B
+  only T2's. Two builds at once took no longer than each alone.
+- **4:** passed. B stayed minimized through `create_part`; A stayed
+  maximized; neither frame kept `WS_EX_NOACTIVATE`.
+- **5:** passed in 0.001 s: `solidworks_unavailable` naming 15400 (MCP
+  server 32208) and 26272 (MCP server 23104).
+- **6:** passed. 31 s after T2 ended, T3 connected to B (1.9 s).
+- **7:** passed. `reload_mcp_server` took 3.6 s; the new server (relay
+  21188) wrote B in its file and listed T3's part.
+- **8:** failed first, then passed after a fix. T3 closed the three scratch
+  parts in B, and B exited 16 s after `WM_CLOSE`; T3's `get_model_info` then
+  said `no_active_document`, "No active model", in 0.002 s. It looks for the
+  active document before any COM call, so nothing noticed the exit. Since
+  `11fd4d6`, a bound server's `connection_problem()` asks Win32 whether its
+  SolidWorks still runs. Run again with B2, 38792, started directly beside
+  A: `auto` took B2, B2 was ended by process id (a crash), and
+  `get_model_info`, `list_open_documents` and `create_part` each answered
+  `solidworks_unavailable` naming 38792 and saying to restart the server,
+  in 0.01 s or less. T3's file still named B2, and A, checked by T1, had no
+  documents. In the first run T1 kept working on A after B exited.
+- **9:** passed in 0.001 s: pinned to 15400 once B had exited, the error said
+  no SolidWorks with that process id runs and listed 26272.
+- **10:** not run: every SolidWorks had its own entry.
+
+B2's first close showed one more thing: `WM_CLOSE` closed its window, but
+the process, which had never opened a document, kept running without
+windows for over 7 minutes, idle and still in the ROT under both entries,
+until it was ended. `auto` counted it as free and bound it. A, closed last,
+exited 8 s after `WM_CLOSE`. Every scratch part was closed without saving,
+and no SolidWorks or session file was left.
 
 ## What this plan settles
 

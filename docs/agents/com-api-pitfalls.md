@@ -2052,19 +2052,35 @@ SolidWorks' process id, or to `auto`, the server found no SolidWorks to bind.
   full path `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe` from
   Windows PowerShell (parent `powershell.exe`), had both: its own
   `SolidWorks_PID_34392` and the shared entry.
+- 2026-12-19, evening: with none running, SolidWorks 26272 and then 15400
+  were started that same way, 41 s apart, and later 38792 beside 26272. Each
+  had its own entry within 8 s of starting (`SolidWorks_PID_26272`,
+  `_15400`, `_38792`), and with two running the ROT held two shared entries.
+  The second of a pair opened with a box that has only OK: "A journal file
+  could not be created. Auto recover will not work. Another session of
+  SOLIDWORKS may already be running on this machine." It only means
+  auto-recover is off in that session; its frame window appeared once OK
+  was pressed.
 - **So far, how it was started decides it:** both sessions started from the
-  launcher (parent `svchost`) had no entry of its own, and the one started
-  directly had one. How 43888 was started wasn't recorded. Start a second
-  SolidWorks directly for an agent; the live plan checks the rule once more.
+  launcher (parent `svchost`) had no entry of its own, and all four started
+  directly had one, also a second one beside a first. How 43888 was started
+  wasn't recorded. Start a second SolidWorks directly for an agent.
 
 **Checked live** (2026-12-19, SolidWorks 34392, attach-only, no documents):
 binding either entry gives that session's working `ISldWorks`. The shared
 entry's `GetProcessID` answered 34392 in 0.007 s, and its `Frame` window
 (200016) belongs to process 34392. A server pinned to 34392 connected through
 `SolidWorks_PID_34392` in 0.031 s and, with that entry hidden from its census,
-through the shared entry in 0.037 s: the same window, revision 34.4.1. Not
-seen live yet: a SolidWorks that really has no entry of its own (19204 exited
-before it could be checked), and two SolidWorks at once. A script that reads
+through the shared entry in 0.037 s: the same window, revision 34.4.1. Two
+SolidWorks at once passed the live test plan the same evening
+(`live-test-plan-two-solidworks.md`, "Run with two SolidWorks"). Not seen
+live yet: a SolidWorks that really has no entry of its own (19204 exited
+before it could be checked). A SolidWorks whose window has closed can stay
+running without windows: 38792, closed with `WM_CLOSE` before it had opened a
+document, kept both its entries and stayed idle for over 7 minutes until it
+was ended, while 26272 and 15400, which had opened documents, exited 8 and
+16 s after theirs. An `auto` server counts such a SolidWorks as free and
+binds it. A script that reads
 `Frame` from a freshly bound entry must flag it `ISldWorks` first, as connect
 does: unflagged, pywin32 calls the `IFrame` it returns and gets "Member not
 found" (the shape of #12).
@@ -2088,9 +2104,9 @@ an entry of its own.
 **Other ways to reach a given SolidWorks** (written up, not built):
 
 1. **Start SolidWorks the way that registers `SolidWorks_PID_<pid>`.** So
-   far that is starting `SLDWORKS.exe` directly (above), and the setup docs
-   say so. Still to record, beside each session's ROT entries: the Start
-   menu shortcut and COM (`-Embedding`).
+   far that is starting `SLDWORKS.exe` directly (above, four times out of
+   four), and the setup docs say so. Still to record, beside each
+   session's ROT entries: the Start menu shortcut and COM (`-Embedding`).
 2. **An add-in that registers each session.** A SolidWorks add-in, loaded at
    start, gets its session's `ISldWorks` in `ConnectToSW` and can register it
    in the ROT under a name of its own (for example `SolidWorksMcp_PID_<pid>`),

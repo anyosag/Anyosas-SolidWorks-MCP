@@ -252,6 +252,12 @@ by process id. Start the second SolidWorks that way, not from the launcher:
 Start-Process "C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe"
 ```
 
+The second one may open with "A journal file could not be created. Auto
+recover will not work. Another session of SOLIDWORKS may already be running
+on this machine." Press OK: only that session loses auto-recover. On
+2026-12-19 two SolidWorks started this way both listed themselves by process
+id and ran side by side (the live test plan has the run).
+
 ### One entry for every session (recommended)
 
 Set `auto` once, and each new session takes a free SolidWorks:

@@ -343,9 +343,11 @@ updated 2026-04-24.
   (`SolidWorks_PID_<pid>`), or through the shared one after asking it
   `GetProcessID` (one read-only call). Not every SolidWorks has an entry of
   its own: the ones started from the 3DEXPERIENCE launcher had none (only
-  the shared one, while no other held it), and the one started directly
-  (`Start-Process` on the full `SLDWORKS.exe` path) had one (COM pitfall
-  #68). So two agents get two SolidWorks only when one of them has its own
+  the shared one, while no other held it), and the four started directly
+  (`Start-Process` on the full `SLDWORKS.exe` path) had one, two of them
+  side by side (COM pitfall #68; live run in
+  `docs/agents/live-test-plan-two-solidworks.md`). So two agents get two
+  SolidWorks only when one of them has its own
   entry: start the second directly. The error names a SolidWorks the
   server can't reach.
   - `auto`: a running SolidWorks no other live server is bound to; of

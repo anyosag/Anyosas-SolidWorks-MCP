@@ -50,7 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, not only the log. A bound server's `run_api_snippet` attaches to its
   SolidWorks by process id. The minimize keeper, dialog watchdog and busy
   check already followed the bound SolidWorks' frame window
-  (`adapters/solidworks/instances.py`).
+  (`adapters/solidworks/instances.py`). Live (2026-12-19, two SolidWorks
+  started directly): steps 1 to 9 of
+  `docs/agents/live-test-plan-two-solidworks.md` passed. Two builds at once
+  took no longer than each alone, and an `auto` server whose SolidWorks
+  exited named it in every reply and bound no other. That includes replies
+  that never reach SolidWorks (`get_model_info` with no document used to
+  say "No active model").
 - **The server says which code it runs.** Its version is the release plus
   the commit of its checkout, e.g. `1.7.0+737.gf648dc2` (`.dirty` when files
   under `src/solidworks_mcp` differ from the commit); every merge changes it.
