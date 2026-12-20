@@ -3013,14 +3013,29 @@ class PyWin32Adapter(
 
         Set by a connect that bound nothing because of
         ``SOLIDWORKS_MCP_SOLIDWORKS_PID`` (that process isn't running, no
-        SolidWorks is free); the tool boundary puts it in the replies that
-        fail for want of a connection, which otherwise say only "Not
-        connected" or "No active model".
+        SolidWorks is free). Also the SolidWorks that setting bound, once it
+        has exited: the server binds no other, and a tool that looks for the
+        active document first never calls SolidWorks to find out, so only
+        Win32 is asked whether that process still runs. The tool boundary
+        puts the reason in the replies that fail for want of a connection,
+        which otherwise say only "Not connected" or "No active model".
 
         Returns:
             str | None: The reason, or None (connected, or another reason).
         """
-        return self._connect_problem if self.swApp is None else None
+        if self.swApp is None:
+            return self._connect_problem
+        pid = self._chosen_pid
+        if not pid or self._instance_choice.shared:
+            return None
+        if self._attempt(lambda: self._solidworks_processes().alive(pid), default=True):
+            return None
+        return exited_message(
+            "The SolidWorks this server was connected to has exited (it was "
+            "closed or crashed)",
+            self._instance_choice,
+            pid,
+        )
 
     async def health_check(self) -> AdapterHealth:
         """Get adapter health status.

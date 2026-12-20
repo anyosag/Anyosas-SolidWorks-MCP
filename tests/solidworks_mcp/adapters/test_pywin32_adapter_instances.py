@@ -592,6 +592,38 @@ async def test_a_bound_solidworks_closing_slowly_is_retried_then_gone(
     assert "stays on SolidWorks process 51200" in str(gone.error)
 
 
+async def test_a_reply_that_never_reached_solidworks_names_its_exit(
+    server: PyWin32Adapter, machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``get_model_info`` with no document open makes no COM call (live, 2026-12-19).
+
+    Its "No active model" would send the agent to open a document; the tool
+    boundary puts this reason in its place.
+    """
+    monkeypatch.setenv(ENV, str(B_PID))
+    await server.connect()
+    assert server.connection_problem() is None  # B still runs
+
+    machine.exit(B_PID)
+    machine.start(C_PID, C_FRAME)
+    problem = server.connection_problem()
+
+    assert _unavailable(problem)
+    assert "has exited" in str(problem)
+    assert "stays on SolidWorks process 51200" in str(problem)
+    assert machine.apps[C_PID].toggles == []
+    assert machine.active_calls == 0
+
+
+async def test_a_shared_server_leaves_an_exit_to_its_next_call(
+    server: PyWin32Adapter, machine: _Machine
+) -> None:
+    await server.connect()  # unset: whatever GetActiveObject finds (A)
+    machine.exit(A_PID)
+
+    assert server.connection_problem() is None
+
+
 async def test_unset_shares_and_records_what_it_bound(
     server: PyWin32Adapter, machine: _Machine, tmp_path: Path
 ) -> None:
