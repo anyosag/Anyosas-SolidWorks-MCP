@@ -614,6 +614,39 @@ def test_the_first_spec_that_fails_names_the_error() -> None:
     assert result.error == "Failed to select edge: Edge<bad>"
 
 
+def test_a_point_given_in_mm_says_edge_points_are_metres() -> None:
+    """The MMPLA Lid build gave mm, as every other input takes (2026-12-06)."""
+    edges, faces = _plate_part(_Log())
+    with_faces = _adapter(edges, faces)
+    without_faces = _adapter(_plate())
+
+    picked = features._add_chamfer_impl(with_faces, 1.0, ["face:20,10,6"])
+    viewed = features._add_chamfer_impl(without_faces, 1.0, ["face:20,10,6"])
+
+    assert picked.is_error and viewed.is_error
+    assert "No face passes through (20000, 10000, 6000) mm" in (picked.error or "")
+    assert "Failed to select edge: face:20,10,6" in (viewed.error or "")
+    for error in (picked.error or "", viewed.error or ""):
+        assert "in metres, not mm" in error
+        assert "for (20, 10, 6) mm give 'face:0.02,0.01,0.006'" in error
+
+
+def test_a_near_miss_in_metres_gets_no_unit_note() -> None:
+    adapter = _adapter(_plate())
+
+    result = features._add_fillet_impl(adapter, 1.0, ["0.02,-0.002,0.006"])
+
+    assert result.is_error
+    assert "metres" not in (result.error or "")
+
+
+def test_the_unit_note_names_an_edge_point_without_a_prefix() -> None:
+    assert features._metres_hint((20.0, -5.0, 0.0), "EDGE").endswith(
+        "for (20, -5, 0) mm give '0.02,-0.005,0'."
+    )
+    assert features._metres_hint((0.5, 0.2, 0.0), "FACE") == ""
+
+
 def test_chamfer_walks_the_body_once_for_all_its_points() -> None:
     """Each chamfer point used to build its own picker: a body walk (and a
     rebuild check) per point."""

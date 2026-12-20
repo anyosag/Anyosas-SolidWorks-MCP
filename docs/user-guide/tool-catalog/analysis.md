@@ -4,7 +4,7 @@ Extract engineering properties from models: mass, volume, centre of mass, moment
 
 > **Prerequisite:** An active model (part or assembly) with solid geometry.
 
-**Total tools in this category: 11**
+**Total tools in this category: 14**
 
 ---
 
@@ -50,7 +50,7 @@ Measure the active part or assembly's mass properties: volume, surface area, mas
 
 ### `check_interference`
 
-Find where the components of the active assembly overlap (Tools > Interference Detection).
+Find where the components of the active assembly overlap, without SolidWorks' Interference Detection on screen.
 
 **Prerequisite:** Active assembly
 
@@ -60,7 +60,7 @@ Find where the components of the active assembly overlap (Tools > Interference D
 |-----------|------|----------|---------|-------------|
 | `assembly_path` | `str?` | — | `None` | Assembly path alias |
 | `include_hidden` | `bool` | — | `False` | Check hidden components too; by default they are left out, as in SolidWorks' own Interference Detection |
-| `components` | `List[str]` | ✅ | `` | List of component names to check for interference |
+| `components` | `List[str]` | ✅ | `` | Components to report: one gives its interferences, two or more those between them |
 
 **Sample call:**
 
@@ -173,6 +173,58 @@ Turn a body or component about an axis through a point, over an angle range, and
 
 ---
 
+### `linear_travel`
+
+Slide a body or component along a direction and find where it first hits each way, and its free travel.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `moving` | `str` | ✅ | `` | What slides: a body (`list_bodies`) in a part, a component (`list_components`) in an assembly, e.g. 'Plunger-1' |
+| `axis` | `str | List[float]` | ✅ | `` | The direction it slides: 'x', 'y', 'z', '-x', '-y', '-z' or [x, y, z]; positive distances go along it |
+| `axis_frame` | `Literal['assembly', 'moving']` | — | `assembly` | 'moving': `axis` is in the moving component's own axes ('z' for a plunger modelled along its part's Z) |
+| `others` | `List[str]?` | — | `None` | What it must not hit; every other body or shown component by default |
+| `range_mm` | `List[float]` | ✅ | `` | [from, to] mm, from at most 0 to at least 0 (0 is where it is now); one way only: [0, 30]. Default [-50, 50] |
+| `step_mm` | `float` | — | `1.0` | The coarse step, mm; a wall thinner than a step can be missed |
+| `tolerance_mm` | `float` | — | `0.01` | How finely contacts are found, mm |
+
+**Sample call:**
+
+```json
+{
+  "moving": "example",
+  "axis": "example",
+  "range_mm": []
+}
+```
+
+---
+
+### `enclosed_volume`
+
+Measure the cavities components close between them in an assembly (or bodies in a part): each closed space's volume and box.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `components` | `List[str]?` | — | `None` | What closes the space: components (`list_components`) in an assembly, bodies (`list_bodies`) in a part; every shown one by default |
+| `box_mm` | `List[float]?` | — | `None` | Look only inside this box, [x1, y1, z1, x2, y2, z2] mm (two opposite corners); space it cuts through counts as open. Around them by default |
+| `min_volume_mm3` | `float` | — | `0.01` | Ignore cavities smaller than this, mm³ (slivers where faces touch) |
+
+**Sample call:**
+
+```json
+{}
+```
+
+---
+
 ### `volume_by_plane`
 
 Measure the active part's volume, and mass, above and below a plane, without cutting it.
@@ -189,6 +241,31 @@ Measure the active part's volume, and mass, above and below a plane, without cut
 | `bodies` | `List[str]?` | — | `None` | Only these bodies, as `list_bodies` names them; all by default |
 | `enclosed` | `bool` | — | `False` | Also measure the space the bodies enclose on each side, open only at the plane: what a cup holds filled to that line (`enclosed_mm3`, `enclosed_ml`). Slower |
 | `density_g_cm3` | `float?` | — | `None` | The density for the masses, g/cm³ (a resin at 1.15); the part's own (its material or `set_density`) when omitted |
+
+**Sample call:**
+
+```json
+{}
+```
+
+---
+
+### `cross_section`
+
+Cut the active part, or an assembly's components, by a plane and measure the section exactly.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `plane` | `str?` | — | `None` | A reference plane's name, e.g. 'Top Plane' or 'Section A' (Top, Front and Right work too) |
+| `point_mm` | `List[float]?` | — | `None` | Instead of plane: a point on it, [x, y, z] mm |
+| `normal` | `str | List[float]?` | — | `None` | With point_mm: the plane's normal, 'x', 'y', 'z', '-x', '-y', '-z' or [x, y, z] |
+| `axis` | `str | List[float]?` | — | `None` | Also each outline's least and greatest distance from this axis (its radii): its direction, 'x', 'y', 'z' or [x, y, z] |
+| `axis_point_mm` | `List[float]?` | — | `None` | With axis: a point on it, [x, y, z] mm; the origin by default |
+| `include` | `List[str]?` | — | `None` | Only these bodies (part, `list_bodies`) or components (assembly, `list_components`); all by default |
 
 **Sample call:**
 

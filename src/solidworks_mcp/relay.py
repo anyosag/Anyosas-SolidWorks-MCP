@@ -15,6 +15,10 @@ folder) or the ``reload_mcp_server`` tool is called, the relay:
 4. tells the client ``notifications/tools/list_changed`` (and the resource
    and prompt variants), so it fetches the new tool list.
 
+The client keeps the ``serverInfo.version`` of its own handshake, so the
+relay logs the new server's version and gives it in the ``reload_mcp_server``
+reply; the ``server_info`` tool always answers for the server now running.
+
 A new server that fails to start is discarded and the old one keeps
 serving. A server that dies on its own is restarted, and its in-flight
 requests are answered with an error.
@@ -127,6 +131,7 @@ class _Child:
         self.generation = generation
         self.retiring = False
         self.exited = False
+        self.version: str | None = None  # its serverInfo.version, once it has said
         self.process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -288,6 +293,16 @@ class Relay:
         """How many reloads have completed."""
         return self._reloads
 
+    @property
+    def server_version(self) -> str | None:
+        """The running server's ``serverInfo.version``, once it has answered ``initialize``.
+
+        The client keeps the version from its own handshake; after a reload
+        this is the new server's.
+        """
+        child = self._child
+        return child.version if child is not None else None
+
     def _spawn(self) -> _Child:
         self._generation += 1
         child = _Child(self.command, self._generation)
@@ -370,6 +385,7 @@ class Relay:
         with self._lock:
             if message.get("id") == _init_id(child):
                 # A new server's answer to the replayed handshake.
+                child.version = _server_version(message)
                 event = self._handshakes.get(child.generation)
                 if event is not None:
                     event.set()
@@ -382,7 +398,9 @@ class Relay:
                     return  # a replay's answer, or a call answered already
                 del self._in_flight[message["id"]]
                 self._lock.notify_all()
-                if call.method == "tools/list":
+                if call.method == "initialize":
+                    child.version = _server_version(message)
+                elif call.method == "tools/list":
                     line = _add_reload_tool(message, line)
             elif child is not self._child:
                 return  # a new server's log notices; an old one's requests
@@ -522,6 +540,7 @@ class Relay:
                 self._reload_done.wait(timeout=1.0)
             error = self.last_error or "the client closed"
             ok = self._reloads > reloads
+            version = self.server_version
         if not ok:
             text = (
                 f"Reload failed: {error}. The old server is still running, if it was."
@@ -537,18 +556,14 @@ class Relay:
                 }
             )
             return
+        text = "Reloaded the SolidWorks MCP server; the tool list is refreshed."
+        if version:
+            text += f" It now runs version {version}."
         self._write_json(
             {
                 "jsonrpc": "2.0",
                 "id": request_id,
-                "result": {
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": "Reloaded the SolidWorks MCP server; the tool list is refreshed.",
-                        }
-                    ]
-                },
+                "result": {"content": [{"type": "text", "text": text}]},
             }
         )
 
@@ -610,12 +625,12 @@ class Relay:
         if initialize is not None:
             for method in _LIST_CHANGED:
                 self._write_json({"jsonrpc": "2.0", "method": method})
+        _log(f"reloaded; version {new.version}" if new.version else "reloaded")
         with self._lock:
             self._reloads += 1
             self._attempts += 1
             self.last_error = None
             self._reload_done.notify_all()
-        _log("reloaded")
         return True
 
     def _reload_failed(self, new: _Child, error: str) -> bool:
@@ -682,6 +697,14 @@ def _parse(line: bytes) -> dict[str, Any] | None:
 
 def _init_id(child: _Child) -> str:
     return f"relay-init-{child.generation}"
+
+
+def _server_version(message: dict[str, Any]) -> str | None:
+    """The ``serverInfo.version`` of an ``initialize`` answer, if it has one."""
+    result = message.get("result")
+    info = result.get("serverInfo") if isinstance(result, dict) else None
+    version = info.get("version") if isinstance(info, dict) else None
+    return version if isinstance(version, str) else None
 
 
 def _add_reload_tool(message: dict[str, Any], line: bytes) -> bytes:

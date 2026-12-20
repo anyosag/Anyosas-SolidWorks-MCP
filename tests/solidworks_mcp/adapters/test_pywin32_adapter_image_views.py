@@ -278,6 +278,23 @@ async def test_a_standard_view_without_up_axis_is_not_turned(
     assert result.data["view_axes"] is None
 
 
+async def test_a_top_or_bottom_view_reads_the_models_size(
+    adapter: PyWin32Adapter, tmp_path: Path
+) -> None:
+    """The tool warns from it when a part lying flat in XY shows its side."""
+    doc = adapter.currentModel
+    doc.GetPartBox = lambda _no_update: (0.0, 0.0, 0.0, 0.1, 0.08, 0.012)
+
+    bottom = await _picture(adapter, tmp_path, view_orientation="bottom")
+    front = await _picture(adapter, tmp_path, view_orientation="front")
+    turned = await _picture(adapter, tmp_path, view_orientation="bottom", up_axis="z")
+
+    assert bottom.is_success, bottom.error
+    assert bottom.data["model_size_mm"] == pytest.approx([100.0, 80.0, 12.0])
+    assert "model_size_mm" not in front.data
+    assert "model_size_mm" not in turned.data
+
+
 async def test_a_view_solidworks_didnt_show_isnt_turned_z_up(
     adapter: PyWin32Adapter, tmp_path: Path
 ) -> None:

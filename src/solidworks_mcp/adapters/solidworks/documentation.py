@@ -650,8 +650,9 @@ class SolidWorksDocumentationMixin:
         Returns:
             AdapterResult[list[dict[str, Any]]]: ``full_name``, ``feature``,
             ``value`` (document units), ``system_value`` (metres / radians),
-            ``kind`` (length, angle or count), ``units`` (what
-            ``set_dimension`` takes for it), ``read_only`` and ``driven_by``
+            ``kind`` (length, angle, count or number: ``io.dimension_kind``),
+            ``units`` (what ``set_dimension`` takes for it; None for a
+            number), ``read_only`` and ``driven_by``
             (the equation that sets it, or None) per dimension.
         """
         guard = self._require_doc_type({1, 2}, "list_model_dimensions")

@@ -353,6 +353,39 @@ def test_a_features_dimensions_come_by_set_dimension_name() -> None:
     ]
 
 
+def test_a_threads_revolutions_are_a_number_and_its_angle_comes_from_its_display() -> (
+    None
+):
+    """GlauCO: a SweepThread's D5 (3 turns) came back as 3000 "mm"."""
+
+    def _shown(full_name: str, system: float, value: float, shape: int) -> Any:
+        dimension = SimpleNamespace(
+            FullName=full_name, SystemValue=system, Value=value, GetType=lambda: -1
+        )
+        return SimpleNamespace(
+            GetDimension2=lambda _i: dimension, GetType=lambda: shape
+        )
+
+    model = SimpleNamespace(
+        Extension=SimpleNamespace(GetUserPreferenceInteger=lambda _which, _o: 0)
+    )
+    feature = _Feature(
+        "SweepThread1",
+        "SweepThread",
+        dimensions=[
+            _shown("D1@SweepThread1@Lid.Part", 0.0015, 1.5, 2),
+            _shown("D5@SweepThread1@Lid.Part", 2.25, 2.25, 13),
+            _shown("D6@SweepThread1@Lid.Part", math.pi / 6, 30.0, 3),
+        ],
+    )
+
+    assert ins.feature_dimensions(_Adapter(model), feature) == [
+        {"name": "D1@SweepThread1", "value": 1.5, "units": "mm"},
+        {"name": "D5@SweepThread1", "value": 2.25, "units": None},
+        {"name": "D6@SweepThread1", "value": pytest.approx(30.0), "units": "deg"},
+    ]
+
+
 class _TextFormat:
     TypeFaceName, CharHeight, CharHeightInPts = "Arial", 0.005, 14
     Escapement, Bold, Italic = math.radians(90), True, False

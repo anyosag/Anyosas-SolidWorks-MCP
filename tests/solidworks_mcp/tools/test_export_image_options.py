@@ -140,3 +140,26 @@ async def test_a_section_left_on_is_a_warning(mock_config: Any, tmp_path: Path) 
     )
     sent = adapter.export_image.await_args.args[0]
     assert sent["section"] == left_on
+
+
+async def test_a_section_taken_while_minimized_is_a_warning(
+    mock_config: Any, tmp_path: Path
+) -> None:
+    """It came out unreadable on the MMPLA Lid build (2026-12-06)."""
+    adapter = MockSolidWorksAdapter({})
+    await adapter.connect()
+    await adapter.create_part()
+    await adapter.set_window_state("minimize")
+    mcp = FastMCP("image")
+    await register_export_tools(mcp, adapter, mock_config)
+    export = next(t.fn for t in await mcp.list_tools() if t.name == "export_image")
+
+    cut = await export(
+        {"file_path": str(tmp_path / "cut.png"), "section": {"plane": "Front Plane"}}
+    )
+    whole = await export({"file_path": str(tmp_path / "whole.png")})
+
+    assert cut["status"] == "success", cut
+    assert cut["warning"].startswith("SolidWorks was minimized")
+    assert "set_solidworks_window" in cut["warning"]
+    assert "warning" not in whole

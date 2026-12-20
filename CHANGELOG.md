@@ -5,12 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-> Version history splits in two: the `3.x` entries at the bottom are the
-> original TypeScript/winax implementation. The project is now a Python +
-> pywin32 MCP server and restarted its own versioning at `1.0.0`; the `1.x`
-> and `2.x` entries are the current line.
+> Version history splits in two: the entries below `1.1.0` (`3.1.0` down to
+> `1.0.0`) are the original TypeScript/winax implementation. The project is
+> now a Python + pywin32 MCP server and restarted its own versioning; the
+> `1.x` entries from `1.1.0` up are the current line. The release of
+> 2026-11-09 was published as `2.0.0` and renumbered `1.6.0` on 2026-12-19,
+> so the current line stays in `1.x`; the next release is `1.7.0`.
 
 ## [Unreleased]
+
+> **Parallel agents on one server are not safe (live test, 2026-12-19).** Three
+> subagents of one session built three scratch parts at once through its MCP
+> server, each passing `document` on every call: sketches landed in other parts,
+> `add_rectangle` failed with `no_active_sketch` right after `create_sketch`, one
+> part's revolve used another's profile, and `create_cut_revolve` without
+> `sketch_name` took another part's sketch; nothing reported
+> `active_document_changed`. One after another the same parts were exact. The
+> server keeps one open sketch (`currentSketch`), one sketch-entity registry and
+> one last closed sketch (`_last_sketch_name`) for every caller, so one agent
+> drives SolidWorks at a time (the GlauCO design notes, section 6, say how).
 
 ### Added
 
@@ -38,7 +51,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SolidWorks by process id. The minimize keeper, dialog watchdog and busy
   check already followed the bound SolidWorks' frame window
   (`adapters/solidworks/instances.py`).
-
+- **The server says which code it runs.** Its version is the release plus
+  the commit of its checkout, e.g. `1.7.0+737.gf648dc2` (`.dirty` when files
+  under `src/solidworks_mcp` differ from the commit); every merge changes it.
+  It shows in the MCP handshake (`serverInfo.version`), in one startup log
+  line, and in the new core tool `server_info`, which needs no SolidWorks and
+  adds `checkout_head` when the checkout has moved on since the server
+  started. After a hot reload the relay's log and the `reload_mcp_server`
+  reply name the new version. The release version is read from
+  `pyproject.toml` alone; `src/utils/bump_version.py X.Y.Z` sets it and
+  `server.json` for a release.
+- **From the GlauCO pump session (2026-12-19).** Each new tool is
+  experimental until its probe (`tests/scripts/probe_glauco_*.py`) passes
+  live; the live results are given with each.
+  - **`import_model`** (files) brings a STEP, IGES, Parasolid or STL file in
+    as a new part saved as .SLDPRT, as bodies of the active part, or as a
+    component of the active assembly, through `ISldWorks.LoadFile4` with 3D
+    Interconnect off and a STEP assembly mapped to one multibody part; the
+    user's import options are put back after each call. The file is checked
+    first (readable, its format, an STL's mesh; a solid mesh over
+    `max_triangles` is refused), and an existing .SLDPRT is never replaced
+    without `overwrite`. STL has no units: `stl_units` (default mm) and
+    `stl_kind` (solid, surface or graphics). Live: 41/41.
+  - **`set_appearance` and `get_appearance`** (engineering): colour and
+    transparency of a part, one of its bodies, or one assembly component
+    (whose part file keeps its own), from a hex value, [r, g, b] or a preset
+    (clear, steel, aluminum, brass, black, white, red, orange, yellow, green,
+    blue), read back after every write. **`replace_component`** (assembly)
+    puts another part or sub-assembly file in a top-level component's place,
+    keeps its position, and names the mates that failed to reattach or were
+    removed. Live: 29/29.
+  - **`cross_section`** (analysis) cuts the active part, or an assembly's
+    components, by a plane on temporary bodies and gives each outline's
+    area, perimeter, box and holes, and with an `axis` each outline's least
+    and greatest radius from it. Lines and arcs are exact; other curves (the
+    ellipses of an oblique cut) come from points and say `exact: false`. The
+    loops are checked against SolidWorks' face areas (`check_mm2`). Live:
+    28/28 (tube and arcs after the fix below).
+  - **`linear_travel`** (assembly) slides a body or component along a
+    direction and reports, each way, the first contact, what it hit and the
+    face, and the free travel; it crosses free space in one jump using the
+    measured gap and puts the component back. **`enclosed_volume`**
+    (assembly) measures the cavities components (or a part's bodies) close
+    between them, each with its volume, box and centre, and calls none closed
+    a leak. Live: 23/23.
+  - **`create_helix`** (features) draws a helix or flat spiral from two of
+    pitch, height and turns, with start angle, clockwise, reverse and taper,
+    and reads the curve's start, end and hand back. **`create_spring`** sweeps
+    a round wire along a helix: plain, closed (variable pitch) or closed and
+    ground ends, right or left hand, with its free length, wire volume and
+    the hand built. **`calculate_spring`** gives rate, solid height, free
+    length, force and Wahl-corrected stress without SolidWorks.
+    `create_sweep` takes a helix or other curve as its path, and
+    `circular_profile_diameter_mm` sweeps a circle with no profile sketch.
+    Live: 37/37.
+  - **Configurations.** `manage_configurations` (files) adds (a copy of the
+    active one, made active), activates, renames and deletes configurations,
+    and `list_configurations` says which is `active`. `set_dimension`,
+    `get_dimension` and `suppress_feature` take `configurations` ("this",
+    "all" or names) and reply `by_configuration`, so a dimension, a distance
+    or angle mate's value, or a feature's, mate's or component's suppression
+    can differ by configuration. `add_mate` returns the mate's `name`, and
+    for distance and angle mates its `dimension`. Live: 27/27 (part 16,
+    assembly 11).
+  - **`open_model` checks references before it waits on a dead share.** Each
+    network host in the saved reference paths (UNC or a mapped drive) is
+    tried on port 445 within `SOLIDWORKS_MCP_SHARE_TIMEOUT_SECONDS` (default
+    2; 0 turns it off). An open that would wait on one is refused at once
+    (`host_unreachable`) unless `missing_references` is `"skip"` (an
+    assembly in Large Design Review with the components that are there
+    loaded, a drawing in detailing mode; "Search file locations" and "Load
+    referenced documents" are off for the open and put back) or `"search"`.
+    `list_references` lists `unreachable` paths without reading them. Live,
+    with a reference repointed to a host that never answers:
+    `list_references` named it in 2.3 s, the plain open was refused in
+    0.01 s, and the skip open loaded the assembly without waiting.
+  - **No commands into SolidWorks' low-memory box.** While SolidWorks shows
+    "Your system is running critically low on committed memory", which Esc
+    and `WM_CLOSE` don't close and which comes back with every command (28
+    stacked on 2026-12-19, then SolidWorks crashed), calls are refused with
+    `solidworks_low_memory`, quoting the box. Answer it in SolidWorks (No is
+    its advice) and free memory.
+- **`execute_workflow` takes `skip_repeated_saves`** (off by default). A step
+  that saves a document in place is skipped, with status `skipped` and the
+  step that saves for it, when a later step makes the same save and only
+  modelling steps on that document run between them; the last save runs
+  where it stands, so the file ends as it would without skipping. Saves of
+  MMPLA_Base_v38 took 1.3 to 2.7 s each (2026-12-15). Nothing saves on its
+  own anywhere in the server: those were the workflow's own save steps.
+  Live (2026-12-15): of three saves around two cuts, the first two were
+  skipped and the last one saved the file.
 - **A signal for the user's Stage Manager while a tool drives SolidWorks.**
   Each outermost SolidWorks operation holds the named event
   `Local\StageManager.Automation.<SolidWorks process id>` (a manual-reset
@@ -217,9 +319,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `execute_workflow` reports progress before each step, which keeps a
     client's timeout from expiring on a long workflow and lets it cancel
     between steps.
+- **`add_sketch_constraint` takes `midpoint`, and its schema lists every
+  relation.** `relation_type` was a bare string, and the MMPLA Lid build
+  (2026-12-06) couldn't tell which names it took, nor tie a point to a
+  line's middle. It is now one of `horizontal`, `vertical`, `parallel`,
+  `perpendicular`, `tangent`, `coincident`, `concentric`, `midpoint`,
+  `equal`, `symmetric`, `collinear` and `fix`, in any case; another name is
+  `invalid_input` listing them. `midpoint` is `swConstraintType_ATMIDDLE`
+  between a point and a line, and a circle given to it ties its centre.
+  Checked live (`tests/scripts/probe_mmpla_fixes.py`, 2026-12-07): a
+  circle's centre and a line's start both land at a fixed line's middle.
+- **`export_image` says when a top or bottom view shows a flat part's
+  side.** SolidWorks' standard views are Y-up, so `top` and `bottom` look
+  along Y; the MMPLA Lid, modelled Z-up, came out as a side view from
+  `bottom`. When `up_axis` is left out, the adapter reads the model's box
+  for those two views (`GetPartBox`, or `GetBox` for an assembly), and a
+  model whose Z size is at most half its smaller X or Y size gets a
+  `warning` to give `up_axis: "z"` (or `"y"` to keep the view). The reply's
+  `data.model_size_mm` has the size. Checked live the same way: a Z-up
+  100 x 80 x 12 mm plate's `bottom` showed only its 12 mm edge and got the
+  warning; with `up_axis: "z"`, or for the same plate modelled Y-up, no
+  warning.
 
 ### Changed
 
+- **`export_image` steps in `execute_workflow` summaries** are the
+  message, the file check's verdict (`format_ok`, `size_px`) and the time,
+  under half their old size, with the path once instead of three times;
+  `detail: "full"` keeps the whole reply.
+- **`list_features` with `max_assembly_depth: 0`** lists the assembly's own
+  tree only (it listed every component's features, 259 rows in the GlauCO
+  session); a negative depth is refused.
+- **`close_model` with `close_leftovers`** also closes the parts the closed
+  assembly held when they have windows of their own, unless they have
+  unsaved changes or another open document uses them (`leftovers.in_use`),
+  and names what it closed. It had reported "closed 0" with the parts still
+  open.
 - **`execute_workflow` checks every step before running any**, and returns
   all the problems at once with each tool's fields; a step may be written
   `{"add_circle": {...}}`, and `arguments` need no `input_data` wrapper. Its
@@ -244,6 +379,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `edge_scan_too_large` at once, with the count and the time the scan would
   take; `scan_whole_part: true` scans anyway. Unscoped scans took 33 of the
   tool's 42 minutes in the sampled sessions.
+- **`select_edges` reads and selects edges through `IDispatch.Invoke`.**
+  pywin32 wrapped every face, edge, curve and vertex read, two round trips
+  each, and flagged each name called on it, one more. On a copy of
+  TubeRack_v9 (4,283 faces, 10,055 edges) a query with five feature
+  sources and an `inside_box` took 421 s for 946 edges, most of it
+  wrapping and flagging objects read once. Members are now called through
+  `Invoke` with each DISPID read once (`adapters/solidworks/raw_dispatch.py`);
+  the faces and edges kept are wrapped from the first one's type info,
+  without a round trip; and without `append` the edges are selected in one
+  `MultiSelect2` call (3.9 s against 23.5 s one by one), still all or
+  nothing: when it doesn't select every edge, they are selected one by one,
+  which names any that refuse. Piece by piece, an edge is described in
+  44.7 ms (was 102.5) and a face box read in 4.3 ms (8.9), measured with
+  Blender rendering alongside. `select_face_edges`, `get_selected_entities`
+  and `query_geometry` read through the same paths. Timed end to end on
+  2026-12-15 (`tests/scripts/probe_select_edges_speed.py`): the same
+  TubeRack_v9 query took 113 s (was 421 s), the probe plate's 260 rims
+  19.8 s (69.6 s), and `MultiSelect2` 2.8 s against 18.3 s one by one.
+- **`select_edges`' `convexity` rule reads through `IDispatch.Invoke` too.**
+  Each edge's two faces came back wrapped, about two round trips each, with
+  a name flagged on the edge and another on the face: about 13 round trips
+  an edge between a flat face and a curved one, counted from the code,
+  against 6 or 7 now. MMPLA's query for its 1,778 well rims took 273 s in
+  its session (MMPLA_Base_v38, 2026-12-15, old code). On a copy of
+  MMPLA_Base_v39 rolled back to the same point it took 120.6 s, about 49 s
+  of it convexity (27 ms an edge), 43 s describing edges and 15 s face
+  boxes.
+- **`between_faces` and `face_point` find the face with SolidWorks' own
+  picks.** Finding the face at a point read every face's box first, and
+  again after every rebuild: on MMPLA_Base_v38 (about 8,800 faces) each
+  `between_faces` query took 78-83 s, nearly all of it boxes. `select_edges`
+  now picks at the point: `SelectByID2`, then, since that picks along the
+  view (live it gave the face in front or nothing), `SelectByRay` along
+  +-X, +-Y and +-Z from 0.01 mm behind the point, as `holes.pick_face` does.
+  A face is kept when it passes within 0.01 mm of the point and lies on the
+  query's bodies, and every pick is taken back at once, so the selection is
+  as it was; when no pick holds, the boxes find the face as before. A point
+  on the edge between two faces may give either face. Live (2026-12-15), at
+  points on 20 faces of each test part, every pick found the face the boxes
+  find, in 0.10-0.14 s a point against 1.2 s (the probe's plate), 16.9 s
+  (TubeRack_v9, 4,283 faces) and 15.3-22.3 s (MMPLA_Base_v39) for the boxes.
+  MMPLA's ear `between_faces` query took 2.7 s on a copy of MMPLA_Base_v39
+  (about 80-90 s in its session).
+- **`create_thread` and `create_hole_wizard_hole` no longer rebuild the whole
+  part.** Each thread ended with a forced rebuild of every feature
+  (`ForceRebuild3`), and a modeled tapped hole made up to four. On
+  MMPLA_Base_v38 (1,778 filleted wells) a workflow of four threads, a
+  rebuild and a save ran over 10 minutes. They now rebuild only what the new
+  feature left out of date (`EditRebuild3`), as `get_mass_properties` and
+  the body tools do, and still name a feature that fails in
+  `failing_features`; `rebuild_model` stays a full rebuild. Live
+  (2026-12-15): `test_live_sw_hole_wizard.py`'s hole and thread volumes
+  still match (17 of 18; the one refusal test that fails asks for faces at
+  points in the air over its countersink), and MMPLA's four M5 threads took
+  9.2-10.0 s each on a copy of MMPLA_Base_v39 rolled back above them,
+  against 60-73 s in its session (`tests/scripts/probe_mmpla_speed.py`).
+- **`create_thread` finds its edge with SolidWorks' own picks.** Finding the
+  circular edge at `edge_point` read every face's box, again for each
+  thread, since each thread changes the part (tens of seconds a thread on
+  MMPLA_Base_v38, estimated from 4.3 ms a box). It now picks at the point
+  first, as `between_faces` does, and keeps the edge when it is circular and
+  within 0.01 mm, on a part with one solid body, more than 0.02 mm from the
+  edge's ends. Anywhere else it searches by boxes as before, which still
+  names every circular edge that close. Live, the picks found all four of
+  MMPLA's thread edges on the heavy copy.
+- **Workflow summaries keep a read step's answer.** In `execute_workflow`'s
+  default `detail: "summary"`, a read step now keeps what it was run for:
+  `verify_model`'s checks and bounding box, each `list_*` tool's list,
+  `get_feature_definition`'s parameters, `get_sketch`'s sketch and the like
+  (17 tools). A mass-properties step keeps its volume, surface area, mass
+  and centre of mass, and leaves out the six moments of inertia. The MMPLA
+  Base session called `verify_model` after each workflow to get volumes the
+  summary had dropped (fixed for mass properties on 2026-12-07, not yet
+  merged where it ran). Live (2026-12-15), a workflow's summary kept the
+  volume, `verify_model`'s checks and box, and both lists.
 - **`delete_feature` no longer lists the whole feature tree twice.** It
   follows the feature's children before deleting and checks each by name
   afterwards, listing the tree only when the count changed by a different
@@ -304,9 +514,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hint names that cause and fix, says to reuse the exact coordinates of
   earlier features, and adds a draft angle that closes the profile before
   the depth. Contours that cross keep their own hint.
+- **A chamfer SolidWorks built nothing from says why it usually happens.**
+  On the TubeRack build (2026-11-24), `add_chamfer` on a face
+  (`'face:x,y,z'`) whose boundary mixed concave inside-corner edges with
+  convex end edges failed every time, while the convex edges alone and the
+  concave edges alone both built. "Failed to create chamfer" is
+  `feature_not_built` now, not `operation_failed`, and its hint says to
+  select one kind with `select_edges` (`convexity`), chamfer it with no
+  `edge_names`, and chamfer the other kind in a second call; or to try a
+  smaller distance.
 
 ### Fixed
 
+- **Thread revolutions read as millimetres.** A dimension whose type
+  SolidWorks doesn't name was taken as a length, so a SweepThread's D5 of 3
+  turns read 3000 mm. A dimension is now also judged by its display
+  dimension (angular) and by whether a nonzero `Value` equals its
+  `SystemValue`; such a dimension is a `number` with no unit in
+  `get_feature_definition`, `get_dimension`, `set_dimension` and
+  `list_model_dimensions`. Live: a thread ended after 2.25 revolutions reads
+  D5 = 2.25 with no unit (SolidWorks gives its type as -1).
+- **`set_dimension` with `configurations: "all"`** left a configuration
+  that held its own value unchanged (live: Pressed stayed 6 mm when 8 was
+  set in all); `SetSystemValue3`'s "all configurations" skips such a one.
+  Each configuration still at its old value is now set again by name and
+  read back.
+- **`suppress_feature` on a component** no longer reports a false failure
+  when no configurations are given.
+- **`cross_section` read a slot's half circle wrong** (47.85 mm² instead of
+  76.27). `ICurve.Evaluate2` at the edge's `GetCurveParams2` range misses
+  every edge on SOLIDWORKS 2026 (COM pitfall #67); points are now read with
+  `IEdge.Evaluate2` or a range checked against the edge's ends and middle,
+  and a half circle's side is picked by which middle the edge holds.
+- **`add_mate`'s walk to its new mate** stops at the first entry whose type
+  isn't text. On test mocks the walk never ended, and one test worker grew
+  to 69 GB, which took the machine's memory and crashed SolidWorks.
+- **A circular pattern or mirror of a small feature on a big part succeeds.**
+  Both took a volume change under 0.01 % of the part (0.1 % for a mirror)
+  for "nothing", so rings of 0.5 mm wells on MMPLA_Base_v38 (about
+  27,000 mm³, 2026-12-15) failed though SolidWorks built them, and stopped
+  their workflow; `add_fillet` had the same trap at 1e-7. Now SolidWorks'
+  error code on the new feature fails it, any change the geometry summary
+  shows counts, and the feature's faces decide when the volume can't be read
+  (`adapters/solidworks/built_check.py`). The part is read with the summary
+  instead of `get_mass_properties`: no rebuild, and inside `execute_workflow`
+  one read per pattern instead of two. The reply adds `faces_made`. Live
+  (2026-12-15, `tests/scripts/probe_mmpla_speed.py`): on a 27,000 mm³
+  plate a ring of 24 wells 0.5 mm across succeeds (-1.3548 mm³, 46 faces,
+  1.1 s) and a mirror of one well (-0.0589 mm³); a ring about an axis
+  500 mm away and a mirror about a plane 400 mm away are refused, naming
+  SolidWorks' error flag. `add_fillet`'s change wasn't checked live.
+- **`execute_workflow`'s summary keeps measurements.** It kept a step's
+  scalars and those of each object one level down, so a
+  `get_mass_properties` step came back with only
+  `mass_properties.principal_axes: null` (MMPLA Lid, 2026-12-06): volume,
+  mass and centre of mass are `{value, units}`-style objects one level
+  further. A summary now also keeps any object of scalars that carries
+  `units`.
+- **A chamfer or fillet point given in mm says the points are metres.**
+  `add_chamfer` and `add_fillet` take `'x,y,z'` and `'face:x,y,z'` in
+  metres while every other input is mm, and a point given in mm failed as
+  "No face passes through (20000, 10000, 6000) mm". A missed point more than
+  1 m from the origin now adds that the points are metres and the point to
+  give (`'face:0.02,0.01,0.006'` for 20, 10, 6 mm), and the field's listed
+  description starts with the unit. The units themselves are unchanged.
+  Checked live: `face:50,40,12` on a 12 mm plate was refused with the
+  point to give, and that point chamfered the face.
+- **A section picture taken while SolidWorks is minimized warns.** One came
+  out unreadable on the MMPLA Lid build, though other pictures render while
+  minimized (COM pitfall #38). `export_image` with a `section` and
+  `window_state: minimized` now says to restore SolidWorks with
+  `set_solidworks_window` (asking the user first, since it comes up on their
+  screen), take the picture again and minimize it. It doesn't restore it
+  itself, which would undo the user's choice to keep it minimized.
 - **`check_interference` runs in the background.** It used SolidWorks'
   `InterferenceDetectionManager`, which keeps the assembly in the
   Interference Detection display until it is done, and a user saw it come
@@ -543,7 +823,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`swRebuildActiveDoc` avoided the box but showed a "Loading..." dialog that
   took the foreground). Your own rebuild preference is unchanged.
 
-## [2.0.0] - 2026-11-09
+## [1.6.0] - 2026-11-09
 
 ### Added
 

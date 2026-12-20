@@ -528,7 +528,7 @@ Extends `IModelDoc2` for drawings: sheets, views, annotations, BOM tables, revis
 | AMF export | **Missing** (Low) | Additive manufacturing format v2 |
 | DXF flat-pattern export | **Missing** (High) | Sheet metal flat pattern for laser cutting |
 | eDrawings export | **Missing** (Low) | SW viewer format |
-| Import STEP/IGES | **Missing** (Medium) | Open a neutral format file |
+| Import STEP/IGES/STL | `import_model` (experimental) | STEP, IGES, Parasolid or STL as a part, bodies or a component |
 | Import DXF/DWG | **Missing** (Low) | Import 2D CAD geometry |
 
 ---
@@ -742,7 +742,7 @@ These are the most impactful gaps — operations that a typical modeling workflo
 | `InsertThicken` | `IFeatureManager::InsertThicken` | Thicken surface to solid |
 | List faces / face area | `IBody2::GetFaces` / `IFace2::GetArea` | Geometry inspection |
 | 3MF export | `IModelDoc2::SaveAs4` with 3MF type | 3D printing |
-| Import STEP/IGES | `ISldWorks::OpenDoc6` with neutral format | Receive supplier files |
+| Import STEP/IGES/STL | `ISldWorks::LoadFile4` (`"r"`, 3D Interconnect off), in `import_model` | Receive supplier files |
 | Select active document | `ISldWorks::ActivateDoc3` | Multi-document workflows |
 | List open documents | `ISldWorks::GetDocuments` | Multi-document context |
 | Ordinate dimensions (drawing) | `IModelDocExtension::AddOrdinateDimension` | Drawing chain dims |

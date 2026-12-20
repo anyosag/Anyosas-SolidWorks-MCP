@@ -521,6 +521,11 @@ def flag_members(obj: Any, *names: str) -> int:
     When the caller knows exactly which members it is about to read, flagging
     just those is far cheaper and behaves identically for them.
 
+    A name the object's method map already holds as flagged (an entry with
+    no type description, which is all ``_FlagAsMethod`` stores) costs no
+    round trip: it was flagged on this object, or on another sharing its
+    map (``raw_dispatch.wrap``).
+
     Args:
         obj: A pywin32 ``CDispatch`` wrapping a SolidWorks COM object.
         *names: Method names to flag.
@@ -531,8 +536,13 @@ def flag_members(obj: Any, *names: str) -> int:
     if obj is None:
         return 0
 
+    funcs = _method_map(obj)
     flagged_count = 0
     for name in names:
+        known = funcs.get(name) if funcs is not None else None
+        if known is not None and getattr(known, "desc", 0) is None:
+            flagged_count += 1
+            continue
         try:
             obj._FlagAsMethod(name)
             flagged_count += 1

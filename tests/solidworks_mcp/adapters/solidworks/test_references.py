@@ -378,17 +378,107 @@ def test_moving_out_of_a_sync_folder_names_each_client(tmp_path: Path) -> None:
 # ---- through SolidWorks ----------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No drive is mapped and no host is asked, unless a test says otherwise."""
+    from solidworks_mcp.utils import share_hosts
+
+    share_hosts.forget()
+    monkeypatch.setattr(share_hosts, "_connection", lambda _drive: None)
+    monkeypatch.setattr(share_hosts, "_answers", lambda _host, _s: True)
+
+
 def test_references_are_listed_without_opening_the_file(folder: Path) -> None:
     app = _App(
-        {str(folder / "frame.slddrw"): [str(folder / "frame.sldasm"), "D:/x.sldprt"]}
+        {
+            str(folder / "frame.slddrw"): [str(folder / "frame.sldasm"), "D:/x.sldprt"],
+            str(folder / "frame.sldasm"): [str(folder / "bracket.sldprt")],
+        }
     )
 
     data = refs.list_references(_Adapter(app), str(folder / "frame.slddrw"), True)
+    own = refs.list_references(_Adapter(app), str(folder / "frame.slddrw"), False)
 
-    assert data["count"] == 2 and data["traverse"] is True
+    assert data["count"] == 3 and data["traverse"] is True
     assert data["missing"] == ["D:/x.sldprt"]
+    assert data["unreachable"] == [] and data["unreachable_hosts"] == []
     assert data["references"][0]["type"] == "assembly"
-    assert app.calls == [("deps", str(folder / "frame.slddrw"), True, False, False)]
+    assert data["references"][2]["referenced_by"] == str(folder / "frame.sldasm")
+    # Each document is read on its own; SolidWorks never traverses.
+    assert app.calls[:2] == [
+        ("deps", str(folder / "frame.slddrw"), False, False, False),
+        ("deps", str(folder / "frame.sldasm"), False, False, False),
+    ]
+    assert len(app.calls) == 4  # the part references nothing; then `own`
+    assert own["count"] == 2 and "referenced_by" not in own["references"][0]
+
+
+def test_a_reference_on_a_host_that_does_not_answer_is_never_looked_at(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GlauCO: references on a dead UNC share stalled each call ~220 s."""
+    from solidworks_mcp.utils import share_hosts
+
+    monkeypatch.setattr(share_hosts, "_answers", lambda host, _s: host != "oldsrv")
+    looked: list[str] = []
+    isfile = os.path.isfile
+    monkeypatch.setattr(
+        refs.os.path, "isfile", lambda p: looked.append(str(p)) or isfile(p)
+    )
+    dead = r"\\OldSrv\cad\Lid.SLDASM"
+    app = _App(
+        {
+            str(folder / "frame.sldasm"): [dead, str(folder / "bracket.sldprt")],
+            dead: [r"\\OldSrv\cad\Screw.SLDPRT"],
+        }
+    )
+
+    data = refs.list_references(_Adapter(app), str(folder / "frame.sldasm"), True)
+
+    assert data["unreachable"] == [dead]
+    assert data["unreachable_hosts"] == ["oldsrv"]
+    assert data["missing"] == []
+    lid = data["references"][0]
+    assert lid["exists"] is None and lid["host_unreachable"] == "oldsrv"
+    assert not any("oldsrv" in p.lower() for p in looked)
+    assert all(call[1] != dead for call in app.calls)  # never read either
+
+
+def test_a_file_on_a_host_that_does_not_answer_is_refused_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from solidworks_mcp.utils import share_hosts
+
+    monkeypatch.setattr(share_hosts, "_answers", lambda _host, _s: False)
+    app = _App({})
+
+    with pytest.raises(refs.HostUnreachable, match=r"didn't answer within 2 s"):
+        refs.list_references(_Adapter(app), r"\\OldSrv\cad\Box.SLDASM", False)
+    assert app.calls == []
+
+
+def test_a_walk_stops_at_its_limit_and_names_what_it_could_not_read(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(refs, "MAX_WALKED", 2)
+    app = _App(
+        {
+            str(folder / "frame.slddrw"): [str(folder / "frame.sldasm")],
+            str(folder / "frame.sldasm"): [
+                str(folder / "bracket.sldprt"),
+                str(folder / "other.sldprt"),
+            ],
+        }
+    )
+    app.unreadable = {refs.normalize(str(folder / "frame.sldasm"))}
+
+    unreadable = refs.list_references(_Adapter(app), str(folder / "frame.slddrw"), True)
+    app.unreadable = set()
+    capped = refs.list_references(_Adapter(app), str(folder / "frame.slddrw"), True)
+
+    assert unreadable["unreadable"] == [str(folder / "frame.sldasm")]
+    assert unreadable["count"] == 1
+    assert capped["truncated"] is True and capped["count"] == 2
 
 
 def test_open_documents_skip_one_never_saved() -> None:

@@ -4,7 +4,7 @@ Create and manipulate SolidWorks parts, assemblies, and drawings. These are the 
 
 > **Prerequisite:** An active SolidWorks session. Most feature tools require an open Part document.
 
-**Total tools in this category: 44**
+**Total tools in this category: 50**
 
 ---
 
@@ -20,6 +20,7 @@ Open a part, assembly or drawing from disk and make it the active document.
 |-----------|------|----------|---------|-------------|
 | `file_path` | `str` | ✅ | `` | Full path to the SolidWorks file (.sldprt, .sldasm, .slddrw) |
 | `read_only` | `bool` | — | `False` | Open it read-only, to look at the file without risking it: SolidWorks then saves nothing over it. A document already open for editing stays as it is |
+| `missing_references` | `Literal['skip', 'search']?` | — | `None` | 'skip': open without missing references; 'search': wait for them. Unset, an open that would wait on a dead network host is refused. Skipping, an assembly loads the components that are there and a drawing opens without its models |
 
 **Sample call:**
 
@@ -41,7 +42,7 @@ Create a new, empty part document and make it active, ready for `create_sketch`.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `name` | `str` | ✅ | `` | A label for your own reference; SolidWorks names the new part itself (Part1, ...) and the file takes the name of the path you save it to with save_part |
+| `name` | `str?` | — | `None` | A label for your own reference, optional; SolidWorks names the new part itself (Part1, ...) and the file takes the name of the path you save it to with save_part |
 | `template` | `str?` | — | `None` | Part template (.prtdot) path; omit to use the SolidWorks default |
 | `units` | `str?` | — | `None` | Document units |
 | `material` | `str?` | — | `None` | Material name |
@@ -49,9 +50,7 @@ Create a new, empty part document and make it active, ready for `create_sketch`.
 **Sample call:**
 
 ```json
-{
-  "name": "MCP_Demo_Part"
-}
+{}
 ```
 
 ---
@@ -66,15 +65,13 @@ Create a new, empty assembly document and make it active, ready for `insert_comp
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `name` | `str` | ✅ | `` | A label for your own reference; SolidWorks names the new assembly itself (Assem1, ...) and the file takes the name of the path you save it to with save_assembly |
+| `name` | `str?` | — | `None` | A label for your own reference, optional; SolidWorks names the new assembly itself (Assem1, ...) and the file takes the name of the path you save it to with save_assembly |
 | `template` | `str?` | — | `None` | Assembly template (.asmdot) path; omit to use the SolidWorks default |
 
 **Sample call:**
 
 ```json
-{
-  "name": "MCP_Demo_Part"
-}
+{}
 ```
 
 ---
@@ -89,15 +86,13 @@ Create a new, empty drawing document and make it active.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `name` | `str` | ✅ | `` | A label for your own reference; SolidWorks names the new drawing itself (Draw1, ...) and the file takes the name of the path you save it to with save_file |
+| `name` | `str?` | — | `None` | A label for your own reference, optional; SolidWorks names the new drawing itself (Draw1, ...) and the file takes the name of the path you save it to with save_file |
 | `template` | `str?` | — | `None` | Drawing template (.drwdot) path; omit to use the SolidWorks default |
 
 **Sample call:**
 
 ```json
-{
-  "name": "MCP_Demo_Part"
-}
+{}
 ```
 
 ---
@@ -114,7 +109,7 @@ Close the active document, saving it first only if asked.
 |-----------|------|----------|---------|-------------|
 | `save` | `bool` | — | `False` | Save the model before closing |
 | `overwrite_modified_references` | `bool` | — | `False` | Set true only after the user agreed: lets saving an assembly also overwrite the user's own modified part files that a `confirmation_required` error listed. |
-| `close_leftovers` | `bool` | — | `False` | Also close documents SolidWorks still has loaded with no window that no open document uses, such as parts left by an assembly that was closed. Ones with unsaved changes stay open and are listed |
+| `close_leftovers` | `bool` | — | `False` | Also close documents SolidWorks still has loaded with no window that no open document uses, and the closed assembly's parts even with a window. Ones with unsaved changes, or used by another open document, stay open and are listed |
 | `keep_active` | `bool` | — | `False` | With close_leftovers: leave the active document open |
 
 **Sample call:**
@@ -149,12 +144,14 @@ Extrude the sketch you just closed into a solid boss, added to the active part.
 | `end_condition` | `str` | — | `Blind` | End condition type |
 | `merge_result` | `bool` | — | `True` | Merge with existing geometry |
 | `regions` | `Literal['all']?` | — | `None` | _REGIONS |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
 ```json
 {
-  "depth": 25.0
+  "depth": 25.0,
+  "expect": null
 }
 ```
 
@@ -178,12 +175,14 @@ Revolve a closed sketch around an axis, adding a solid to the active part.
 | `thin_feature` | `bool` | — | `False` | Create as thin wall feature |
 | `thin_thickness` | `float?` | — | `None` | Thickness for thin wall feature in mm |
 | `merge_result` | `bool` | — | `True` | Merge with existing geometry |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
 ```json
 {
-  "angle": 360.0
+  "angle": 360.0,
+  "expect": null
 }
 ```
 
@@ -204,11 +203,14 @@ Cut material away by revolving a closed sketch around an axis: grooves, seats.
 | `angle` | `float` | — | `360.0` | Degrees to revolve the profile; 360 (the default) cuts all round |
 | `reverse_direction` | `bool` | — | `False` | Revolve the other way round the axis |
 | `both_directions` | `bool` | — | `False` | Revolve `angle` degrees each way from the sketch (180 at most) |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
 ```json
-{}
+{
+  "expect": null
+}
 ```
 
 ---
@@ -225,6 +227,7 @@ Read one dimension of the active model by its full name, e.g. "D1@Sketch1".
 |-----------|------|----------|---------|-------------|
 | `name` | `str?` | — | `None` | Dimension name (e.g., 'D1@Sketch1', 'D1@Boss-Extrude1') |
 | `dimension_name` | `str?` | — | `None` | Dimension name alias |
+| `configurations` | `List[str] | str?` | — | `None` | Also read it in these configurations: "all" or names, e.g. ["Rest", "Pressed"]. Each value comes back in by_configuration |
 
 **Sample call:**
 
@@ -248,6 +251,7 @@ Change one dimension of the active model and rebuild.
 | `dimension_name` | `str?` | — | `None` | Dimension name alias |
 | `value` | `float` | ✅ | `` | New value in the dimension's own unit: millimetres for a length, degrees for an angle, a whole number for a count (a pattern's instances). list_model_dimensions gives each one's `units`. |
 | `units` | `str?` | — | `None` | Not used; kept for old callers |
+| `configurations` | `List[str] | str?` | — | `None` | Configurations to set it in: "this", "all" or names, e.g. ["Pressed"]. Omit with one configuration; with several, say which. by_configuration reads each back |
 
 **Sample call:**
 
@@ -300,12 +304,14 @@ Cut material from the active part with a closed sketch profile: holes, slots, wi
 | `both_directions` | `bool` | — | `False` | With end_condition 'ThroughAll', cut through the body both ways (same as 'ThroughAllBoth') |
 | `sketch_name` | `str?` | — | `None` | Sketch to cut from, e.g. 'Sketch3'. If omitted, the sketch most recently created/exited in this session is used, but only if it still exists in the model — there is no other fallback. Pass this explicitly whenever more than one unconsumed sketch could exist, or after any operation that might have changed the active sketch. |
 | `regions` | `Literal['all']?` | — | `None` | _REGIONS |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
 ```json
 {
-  "depth": 25.0
+  "depth": 25.0,
+  "expect": null
 }
 ```
 
@@ -348,8 +354,9 @@ Round edges of the active part with a constant-radius fillet.
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `radius` | `float` | ✅ | `` | Fillet radius in millimeters |
-| `edge_names` | `List[str]` | ✅ | `` | Edges (or faces) to fillet. Accepts a topology name (e.g. 'Edge<1>'), a coordinate hint in metres ('x,y,z') to select the nearest edge, or 'face:x,y,z' to select a whole face — which fillets every edge bounding it in one call. Prefer 'face:' over a coordinate on an edge that sits exactly on a shared boundary between two faces (e.g. a hole rim flush with a flat face): the nearest-edge match there can silently resolve to a different, unrelated edge. Leave empty to use whatever is *currently selected* in the live SolidWorks UI (e.g. entities read back via get_selected_entities and left selected) without touching the selection — this is the most reliable option when the user has hand-picked specific edges, since it never round-trips through coordinates. Falls back to filleting all edges only if nothing at all is selected. |
+| `edge_names` | `List[str]` | ✅ | `` | Edges or faces to fillet: 'Edge<1>', 'x,y,z' or 'face:x,y,z' in metres, not mm. A topology name (e.g. 'Edge<1>'), a point in metres ('x,y,z', 0.05 for 50 mm) to select the nearest edge, or 'face:x,y,z' to select a whole face — which fillets every edge bounding it in one call. Prefer 'face:' over a coordinate on an edge that sits exactly on a shared boundary between two faces (e.g. a hole rim flush with a flat face): the nearest-edge match there can silently resolve to a different, unrelated edge. Leave empty to use whatever is *currently selected* in the live SolidWorks UI (e.g. entities read back via get_selected_entities and left selected) without touching the selection — this is the most reliable option when the user has hand-picked specific edges, since it never round-trips through coordinates. Falls back to filleting all edges only if nothing at all is selected. |
 | `edge_ids` | `List[str]` | ✅ | `` | Edges by the ids select_edges gave with with_ids (they last across rebuilds); they are selected first. Not with edge_names |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
@@ -357,7 +364,8 @@ Round edges of the active part with a constant-radius fillet.
 {
   "radius": 15.0,
   "edge_names": "MCP_Demo_Part",
-  "edge_ids": []
+  "edge_ids": [],
+  "expect": null
 }
 ```
 
@@ -376,8 +384,9 @@ Bevel edges of the active part with a chamfer: `distance` along one face at `ang
 | `distance` | `float` | ✅ | `` | Chamfer distance in millimeters, along one of the edge's faces |
 | `angle` | `float` | — | `45.0` | Chamfer angle in degrees, between 0 and 90; 45 makes both legs equal to distance |
 | `flip` | `bool` | — | `False` | Measure distance along the edge's other face (swaps the long and short legs of an angled chamfer) |
-| `edge_names` | `List[str]` | ✅ | `` | Edges (or faces) to chamfer. Accepts a topology name (e.g. 'Edge<1>'), a coordinate hint in metres ('x,y,z') to select the nearest edge, or 'face:x,y,z' to select a whole face — which chamfers every edge bounding it in one call. Prefer 'face:' over a coordinate on an edge that sits exactly on a shared boundary between two faces (e.g. a hole rim flush with a flat face): the nearest-edge match there can silently resolve to a different, unrelated edge. Leave empty to use whatever is *currently selected* in the live SolidWorks UI (e.g. entities read back via get_selected_entities and left selected) without touching the selection — this is the most reliable option when the user has hand-picked specific edges, since it never round-trips through coordinates. Falls back to chamfering all edges only if nothing at all is selected. |
+| `edge_names` | `List[str]` | ✅ | `` | Edges or faces to chamfer: 'Edge<1>', 'x,y,z' or 'face:x,y,z' in metres, not mm. A topology name (e.g. 'Edge<1>'), a point in metres ('x,y,z', 0.05 for 50 mm) to select the nearest edge, or 'face:x,y,z' to select a whole face — which chamfers every edge bounding it in one call. Prefer 'face:' over a coordinate on an edge that sits exactly on a shared boundary between two faces (e.g. a hole rim flush with a flat face): the nearest-edge match there can silently resolve to a different, unrelated edge. Leave empty to use whatever is *currently selected* in the live SolidWorks UI (e.g. entities read back via get_selected_entities and left selected) without touching the selection — this is the most reliable option when the user has hand-picked specific edges, since it never round-trips through coordinates. Falls back to chamfering all edges only if nothing at all is selected. |
 | `edge_ids` | `List[str]` | ✅ | `` | Edges by the ids select_edges gave with with_ids (they last across rebuilds); they are selected first. Not with edge_names |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
@@ -385,7 +394,8 @@ Bevel edges of the active part with a chamfer: `distance` along one face at `ang
 {
   "distance": 10.0,
   "edge_names": "MCP_Demo_Part",
-  "edge_ids": []
+  "edge_ids": [],
+  "expect": null
 }
 ```
 
@@ -393,7 +403,7 @@ Bevel edges of the active part with a chamfer: `distance` along one face at `ang
 
 ### `create_sweep`
 
-Sweep a closed profile sketch along a path sketch to make a solid (Insert > Boss/Base > Sweep).
+Sweep a closed profile sketch, or a circle, along a path to make a solid (Insert > Boss/Base > Sweep).
 
 **Prerequisite:** SolidWorks running
 
@@ -401,16 +411,118 @@ Sweep a closed profile sketch along a path sketch to make a solid (Insert > Boss
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `path` | `str` | ✅ | `` | Name or ID of the sweep path |
+| `path` | `str` | ✅ | `` | The path: a sketch, or a curve feature such as a helix from create_helix |
 | `twist_along_path` | `bool` | — | `False` | Twist along path |
 | `twist_angle` | `float` | — | `0.0` | Twist angle in degrees |
 | `merge_result` | `bool` | — | `True` | Merge with existing geometry |
+| `circular_profile_diameter_mm` | `float?` | — | `None` | Sweep a circle of this diameter, mm, centred on the path: no profile sketch needed (a wire, a spring, a pipe) |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
 ```json
 {
-  "path": "C:\\Temp\\mcp_demo\\file.sldprt"
+  "path": "C:\\Temp\\mcp_demo\\file.sldprt",
+  "expect": null
+}
+```
+
+---
+
+### `create_helix`
+
+Draw a helix or flat spiral curve on a new circle sketch (Insert > Curve > Helix/Spiral).
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `plane` | `str` | — | `Top` | _PLANE_FOR_HELIX |
+| `center` | `List[float]` | ✅ | `` | _CENTER_ON_PLANE |
+| `diameter_mm` | `float` | ✅ | `` | Circle diameter, mm: the helix's (at its start if tapered) |
+| `pitch_mm` | `float?` | — | `None` | Distance between turns, mm; give two of pitch_mm, height_mm, revolutions |
+| `height_mm` | `float?` | — | `None` | Length along the axis, mm |
+| `revolutions` | `float?` | — | `None` | Number of turns; may be fractional |
+| `spiral` | `bool` | — | `False` | A flat spiral (pitch_mm, revolutions) instead |
+| `start_angle_deg` | `float` | — | `0.0` | Start angle, degrees |
+| `clockwise` | `bool` | — | `False` | SolidWorks' Clockwise option |
+| `reverse_direction` | `bool` | — | `False` | Run against the plane's normal |
+| `taper_angle_deg` | `float` | — | `0.0` | Taper, degrees: positive widens it, negative narrows it |
+
+**Sample call:**
+
+```json
+{
+  "center": [],
+  "diameter_mm": 10.0
+}
+```
+
+---
+
+### `create_spring`
+
+Model a helical compression spring: a round wire swept along a helix, closed or ground ends.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `wire_diameter_mm` | `float` | ✅ | `` | _WIRE |
+| `outer_diameter_mm` | `float?` | — | `None` | _OUTER |
+| `mean_diameter_mm` | `float?` | — | `None` | _MEAN |
+| `pitch_mm` | `float` | ✅ | `` | Active coils' pitch, centre to centre, mm; over the wire |
+| `active_coils` | `float` | ✅ | `` | Active coils N_a |
+| `ends` | `Literal['plain', 'closed', 'closed_ground']` | — | `closed` | _ENDS |
+| `hand` | `Literal['right', 'left']` | — | `right` | Coil hand |
+| `plane` | `str` | — | `Top` | Plane it stands on, at its origin; axis = its normal |
+| `expect` | `_Expect` | ✅ | `` |  |
+
+**Sample call:**
+
+```json
+{
+  "wire_diameter_mm": 10.0,
+  "pitch_mm": 10.0,
+  "active_coils": 10.0,
+  "expect": null
+}
+```
+
+---
+
+### `calculate_spring`
+
+Size a helical compression spring without SolidWorks: rate, lengths, force, Wahl-corrected stress.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `wire_diameter_mm` | `float` | ✅ | `` | _WIRE |
+| `outer_diameter_mm` | `float?` | — | `None` | _OUTER |
+| `mean_diameter_mm` | `float?` | — | `None` | _MEAN |
+| `active_coils` | `float` | ✅ | `` | Active coils N_a |
+| `ends` | `Literal['plain', 'closed', 'closed_ground']` | — | `closed` | _ENDS |
+| `shear_modulus_gpa` | `float` | — | `69.0` | Shear modulus G, GPa: 69 stainless 302, 79.3 music wire |
+| `pitch_mm` | `float?` | — | `None` | Active coils' pitch, mm; or free_length_mm |
+| `free_length_mm` | `float?` | — | `None` | Free length, mm |
+| `deflection_mm` | `float?` | — | `None` | Working deflection, mm |
+| `length_mm` | `float?` | — | `None` | Working (compressed) length, mm |
+| `force_n` | `float?` | — | `None` | Working force, N |
+
+**Sample call:**
+
+```json
+{
+  "wire_diameter_mm": 10.0,
+  "active_coils": 10.0
 }
 ```
 
@@ -431,6 +543,7 @@ Loft a solid through two or more closed profile sketches, in order (Insert > Bos
 | `start_tangent` | `str?` | — | `None` | Start tangent condition |
 | `end_tangent` | `str?` | — | `None` | End tangent condition |
 | `merge_result` | `bool` | — | `True` | Merge with existing geometry |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
@@ -439,7 +552,8 @@ Loft a solid through two or more closed profile sketches, in order (Insert > Bos
   "profiles": [
     "Sketch1",
     "Sketch2"
-  ]
+  ],
+  "expect": null
 }
 ```
 
@@ -492,6 +606,7 @@ Mate two components of the active assembly: coincident, concentric, parallel, pe
 | `distance` | `float` | — | `0.0` | Distance in millimetres, for a distance mate |
 | `angle` | `float` | — | `0.0` | Angle in degrees, for an angle mate |
 | `flip` | `bool` | — | `False` | For a distance or angle mate: put component_b on the other side of the distance or angle (SolidWorks picks a side, not always the one you meant) |
+| `check_interference` | `bool` | — | `False` | Then check interference as check_interference does; summary in `interference`. Hidden components are left out |
 
 **Sample call:**
 
@@ -548,6 +663,78 @@ Hide or show components of the active assembly, as the tree's Hide and Show do.
   "components": [],
   "visible": false
 }
+```
+
+---
+
+### `replace_component`
+
+Replace a component of the active assembly with another part or assembly file, keeping its place and the mates that still find their faces.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `component` | `str` | ✅ | `` | The top-level component to replace, as list_components names it, e.g. 'Part1-1' |
+| `file_path` | `str` | ✅ | `` | Absolute path to the .sldprt or .sldasm that takes its place |
+| `configuration` | `str?` | — | `None` | The new file's configuration to use. Leave it out to match by name, SolidWorks' default |
+| `all_instances` | `bool` | — | `False` | Replace every instance of the old file, not only this one |
+| `reattach_mates` | `bool` | — | `True` | Let SolidWorks reattach the component's mates to the new file's faces; those that can't are listed in mate_errors |
+
+**Sample call:**
+
+```json
+{
+  "component": "example",
+  "file_path": "C:\\Temp\\mcp_demo\\part.sldprt"
+}
+```
+
+---
+
+### `get_appearance`
+
+Read the colour and transparency of the active part, one of its bodies, or one component of the active assembly.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `component` | `str?` | — | `None` | In an assembly: the component as list_components names it, e.g. 'valve-1'. One inside a sub-assembly is 'pump-1/spring-1' |
+| `body` | `str?` | — | `None` | In a part: one solid body, as list_bodies names it; leave it out for the whole part |
+
+**Sample call:**
+
+```json
+{}
+```
+
+---
+
+### `set_appearance`
+
+Colour the active part, one of its bodies, or one component of the active assembly, and set its transparency, for pictures and renders.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `component` | `str?` | — | `None` | In an assembly: the component as list_components names it, e.g. 'valve-1'. One inside a sub-assembly is 'pump-1/spring-1' |
+| `body` | `str?` | — | `None` | In a part: one solid body, as list_bodies names it; leave it out for the whole part |
+| `color` | `str | List[int]?` | — | `None` | The colour, as hex '#1E6FD9' or [r, g, b] whole numbers 0-255. Leave it out to keep the colour (or the preset's) |
+| `transparency` | `float?` | — | `None` | 0 solid to 1 fully clear; e.g. 0.75 for a clear housing |
+| `preset` | `PresetName?` | — | `None` | A ready look (colour, transparency, shine); color and transparency override it |
+
+**Sample call:**
+
+```json
+{}
 ```
 
 ---
@@ -630,7 +817,7 @@ Delete a feature or sketch from the active model, along with the features that d
 
 ### `suppress_feature`
 
-Suppress or unsuppress a feature of the active model; suppressed features stay in the tree but are not built.
+Suppress or unsuppress a feature, mate or component of the active model; suppressed ones stay in the tree but are not built.
 
 **Prerequisite:** SolidWorks running
 
@@ -638,8 +825,9 @@ Suppress or unsuppress a feature of the active model; suppressed features stay i
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `name` | `str` | ✅ | `` | Feature name, e.g. 'Fillet1' |
+| `name` | `str` | ✅ | `` | Feature, mate or component name, e.g. 'Fillet1', 'Distance1' or 'pump-1' |
 | `suppress` | `bool` | — | `True` | True to suppress, False to unsuppress |
+| `configurations` | `List[str] | str?` | — | `None` | Configurations to change: "this", "all" or names, e.g. ["Pressed"]. Omit for the active one |
 
 **Sample call:**
 
@@ -747,6 +935,7 @@ Select the edges of the active part that match rules, ready for `add_fillet` or 
 | `max_length` | `float?` | — | `None` | Keep only edges at most this long, mm |
 | `convexity` | `Literal['convex', 'concave', 'tangent']?` | — | `None` | Keep only 'convex' edges (outer edges, hole rims), 'concave' ones (inside corners, a pocket's floor edges) or 'tangent' ones (where a fillet meets a face). Read after every other filter, about ten calls an edge; one whose faces don't read is left out |
 | `with_ids` | `bool` | — | `False` | Also return edge_ids, one per selected edge (up to 100): ids that name the same edges after rebuilds, for edge_ids here or in add_fillet and add_chamfer |
+| `scan_whole_part` | `bool` | — | `False` | Read every edge a query with no source reaches, however many. Without it, more than 500 edges to read (about 0.1 s each) is refused as edge_scan_too_large, with the count |
 | `any_of` | `List[Dict[str, Any]]?` | — | `None` | Several rules in one call: select the edges any of them matches. Each rule takes the keys above (a source and filters) and is laid over the ones given outside any_of, e.g. {'feature': 'Boss-Extrude1', 'any_of': [{'inside_box': [[0,0,0],[5,5,5]]}, {'inside_box': [[20,0,0],[25,5,5]]}]}. Each source's edges are read once, so this is much faster than one call per rule |
 | `append` | `bool` | — | `False` | Add to the current selection instead of replacing it |
 
@@ -992,13 +1181,15 @@ Mirror solid bodies or features of the active part about a plane.
 | `mirror_plane` | `str` | ✅ | `` | Plane name to mirror about, e.g. 'Right Plane' |
 | `merge` | `bool` | — | `True` | Merge the mirrored result with the original body |
 | `mirror_bodies` | `bool` | — | `True` | Mirror whole solid bodies rather than individual features. Defaults to True, which is what works for anything built from a loft or sweep - a feature mirror only resolves when the feature's own sketch sits on the mirror plane |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
 ```json
 {
   "features": [],
-  "mirror_plane": "example"
+  "mirror_plane": "example",
+  "expect": null
 }
 ```
 
@@ -1022,13 +1213,15 @@ Repeat features of the active part around an axis, e.g. a ring of bosses or ribs
 | `angle` | `float?` | — | `None` | Total angle in degrees the instances are spread over evenly; a full 360 when neither angle nor step_angle is given |
 | `step_angle` | `float?` | — | `None` | Instead of angle: degrees between neighbouring instances, e.g. 60 for instances every 60 degrees |
 | `reverse_direction` | `bool` | — | `False` | Pattern the other way round the axis |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
 ```json
 {
   "features": [],
-  "count": 10.0
+  "count": 10.0,
+  "expect": null
 }
 ```
 
@@ -1054,6 +1247,7 @@ Repeat features or bodies of the active part in a row or a grid: slots, holes, r
 | `reverse_direction` | `bool` | — | `False` | Repeat the other way along direction |
 | `reverse_direction2` | `bool` | — | `False` | Repeat the other way along direction2 |
 | `bodies` | `bool` | — | `False` | Repeat whole solid bodies instead of features |
+| `expect` | `_Expect` | ✅ | `` |  |
 
 **Sample call:**
 
@@ -1062,7 +1256,8 @@ Repeat features or bodies of the active part in a row or a grid: slots, holes, r
   "features": [],
   "direction": "example",
   "count": 10.0,
-  "spacing": 10.0
+  "spacing": 10.0,
+  "expect": null
 }
 ```
 
@@ -1080,8 +1275,9 @@ Measure the smallest gap between two components of the active assembly, in mm.
 |-----------|------|----------|---------|-------------|
 | `component_a` | `str` | ✅ | `` | One component's instance name, as list_components reports it |
 | `component_b` | `str` | ✅ | `` | The other component's instance name, e.g. 'latch-1' |
-| `coarse` | `bool` | — | `False` | Measure only the 12 nearest face pairs by box, for a fast answer in a sweep: clearance_mm is then at most the gap's true value and at_least_mm what it is at least; complete says when they agree |
-| `timeout_s` | `float?` | — | `None` | Stop measuring face pairs after this many seconds and return the best found so far, with at_least_mm and complete: false |
+| `coarse` | `bool` | — | `False` | Measure at most the 12 nearest face pairs by box, when face pairs are measured. clearance_mm is then at most the gap's true value and at_least_mm what it is at least; complete says when they agree |
+| `timeout_s` | `float?` | — | `None` | Stop measuring face pairs after this many seconds, with the best found so far. at_least_mm then bounds the gap and complete is false |
+| `faces` | `bool` | — | `False` | Measure face pairs to name the nearest faces (face_a, face_b), slower. By default the two components are measured whole in one call, exact but without faces |
 
 **Sample call:**
 

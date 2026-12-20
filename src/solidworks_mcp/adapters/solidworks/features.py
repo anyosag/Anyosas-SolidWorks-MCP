@@ -20,6 +20,7 @@ from ..base import (
     SweepParameters,
 )
 from . import (
+    built_check,
     cut_check,
     cut_side,
     edge_feature_check,
@@ -101,8 +102,11 @@ class SolidWorksFeaturesMixin:
         ``IModelDoc2.FeatureFillet3`` can report success without building
         anything, so besides the feature-count check inside
         :func:`_add_fillet_impl` the volume is compared before and after,
-        here in the async layer for the same reason as ``mirror_feature``.
-        An unreadable volume is not treated as failure.
+        here in the async layer. Only a volume the summary shows unchanged
+        is failure (:func:`built_check.volume_unchanged`): a share of the
+        part's volume (it was 1e-7) would fail a 0.3 mm fillet along a 5 mm
+        edge of a 1,000,000 mm³ part, which removes 0.097 mm³. An unreadable
+        volume is not treated as failure.
 
         The volume is read with ``get_model_geometry_summary``, which doesn't
         rebuild: ``get_mass_properties`` starts with ``ForceRebuild3``, and a
@@ -146,7 +150,7 @@ class SolidWorksFeaturesMixin:
         volume_after = _summary_volume(after)
         if volume_after is None:
             return result
-        if abs(volume_after - volume_before) <= 1e-7 * max(volume_before, 1.0):
+        if built_check.volume_unchanged(volume_before, volume_after):
             return AdapterResult(
                 status=AdapterResultStatus.ERROR,
                 error=(
@@ -246,9 +250,58 @@ class SolidWorksFeaturesMixin:
         )
 
     async def suppress_feature(
-        self, name: str, suppress: bool = True
+        self,
+        name: str,
+        suppress: bool = True,
+        configurations: str | list[str] | None = None,
     ) -> AdapterResult[dict[str, Any]]:
-        return _suppress_feature_impl(self, name, suppress)
+        """Suppress or unsuppress a feature, mate or component.
+
+        A part's feature given no ``configurations`` goes the old way
+        (:func:`_suppress_feature_impl`). In an assembly a component is found
+        first (``configurations.set_suppression``); ``configurations``
+        (``"this"``, ``"all"`` or names) changes it only there.
+
+        Args:
+            name: The feature, mate or component.
+            suppress: True to suppress, False to unsuppress.
+            configurations: Where; None for the active configuration.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``feature``, ``requested``,
+            ``suppressed``, ``was_suppressed``; with a component or
+            ``configurations`` also ``kind``, ``configurations`` and
+            ``by_configuration``.
+        """
+        from . import configurations as configs
+        from .io import _doc_type
+
+        try:
+            scope = configs.read_scope(configurations)
+        except ValueError as exc:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
+        kind = _doc_type(self)
+        if scope is None and kind != 2:  # swDocASSEMBLY
+            return _suppress_feature_impl(self, name, suppress)
+        if not getattr(self, "currentModel", None):
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="No active model"
+            )
+        return cast(
+            AdapterResult[dict[str, Any]],
+            self._handle_com_operation(  # type: ignore[attr-defined]
+                "suppress_feature",
+                lambda: configs.set_suppression(
+                    self,
+                    self.currentModel,  # type: ignore[attr-defined]
+                    name,
+                    suppress,
+                    scope,
+                    kind == 2,
+                    lambda: _suppress_in_active(self, name, suppress),
+                ),
+            ),
+        )
 
     async def edit_feature(
         self, name: str, changes: dict[str, Any]
@@ -422,16 +475,23 @@ class SolidWorksFeaturesMixin:
         """Pattern features around an axis.
 
         ``FeatureCircularPattern5`` returns a Feature object whether or not it
-        produced anything, so the model volume is measured before and after
-        here - in the async layer, using ``get_mass_properties``, which is the
-        read path that works. Reading volume inline inside the COM closure
-        returns ``None`` while a selection is active.
+        produced anything, so :func:`built_check.refusal` decides: SolidWorks'
+        error code on the new pattern, then any change in the part's volume,
+        then (the volume unread) the pattern's faces. The change is no longer
+        weighed against the part: no change beyond 0.01 % of its volume was
+        "nothing", and a correct ring of 0.5 mm wells on a 27,000 mm³ part
+        changed it by less (MMPLA_Base_v38, 2026-12-15).
 
-        Note that instances landing off the parent body are silently dropped
-        by SolidWorks, so the volume changes by less than ``count - 1`` times
-        the seed. That is correct behaviour, not a failure - only *no* change
-        at all means the pattern did nothing. A pattern of a cut lowers the
-        volume, a pattern of a boss raises it; both count.
+        Instances landing off the parent body are silently dropped by
+        SolidWorks, so the volume changes by less than ``count - 1`` times
+        the seed. That is correct behaviour, not a failure - only no change
+        at all means the pattern did nothing.
+
+        The volume is read with the summary read, which neither rebuilds nor
+        clears the selection, not ``get_mass_properties`` (a rebuild and the
+        whole model's mass properties, twice a call). Inside
+        ``execute_workflow`` the read before is the last feature's read
+        after (``summary_reuse``), and this read after the next one's before.
 
         Args:
             features: Names of the features to pattern.
@@ -446,9 +506,10 @@ class SolidWorksFeaturesMixin:
             reverse_direction: Pattern the other way round the axis.
 
         Returns:
-            AdapterResult[dict[str, Any]]: What was patterned and the volume
-            before, after and its change. ``ERROR`` when nothing could be
-            selected or the volume did not change.
+            AdapterResult[dict[str, Any]]: What was patterned, ``faces_made``
+            (and ``rebuild_issue`` for a warning), and the volume before,
+            after and its change (None when unread). ``ERROR`` when nothing
+            could be selected or the pattern built nothing.
         """
         adapter = self._adapter(self)
         if not adapter.currentModel:
@@ -456,42 +517,26 @@ class SolidWorksFeaturesMixin:
                 status=AdapterResultStatus.ERROR, error="No active model"
             )
 
-        before = await self.get_mass_properties()
-        volume_before = (
-            before.data.volume if before.is_success and before.data else None
-        )
-
+        before = await _summary_keeping_selection(self, before_feature=True)
         result = _pattern_circular_impl(
             self, features, axis, count, angle, equal_spacing, reverse_direction
         )
         if not result.is_success:
             return result
-
-        after = await self.get_mass_properties()
-        volume_after = after.data.volume if after.is_success and after.data else None
-
-        if volume_before is None or volume_after is None:
-            return AdapterResult(
-                status=AdapterResultStatus.ERROR,
-                error=(
-                    "The pattern call returned a feature but the volume could "
-                    "not be read before and after, so whether any instances "
-                    "were created is unknown."
-                ),
-            )
-        if abs(volume_after - volume_before) <= volume_before * 0.0001:
-            return AdapterResult(
-                status=AdapterResultStatus.ERROR,
-                error=(
-                    f"The circular pattern produced no geometry (volume "
-                    f"{volume_before:.1f} -> {volume_after:.1f} mm3). "
-                    f"SolidWorks returned a feature but patterned nothing. "
+        return await _checked_build(
+            self,
+            result,
+            before,
+            built_check.Wording(
+                what="circular pattern",
+                nothing="The circular pattern produced no geometry",
+                advice=(
                     f"Check that '{axis}' is a real axis in the tree and that "
-                    f"the instances land on the parent body."
+                    "the instances land on the parent body."
                 ),
-            )
-
-        return _with_volume_change(result, volume_before, volume_after)
+                unknown="whether any instances were created",
+            ),
+        )
 
     async def pattern_linear(
         self,
@@ -508,9 +553,10 @@ class SolidWorksFeaturesMixin:
     ) -> AdapterResult[dict[str, Any]]:
         """Repeat features or bodies along one or two directions (``patterns``).
 
-        Unlike :meth:`pattern_circular` it reads no volume: the tool measures
-        the part before and after with the summary read, which keeps the
-        selection and doesn't rebuild.
+        It reads no volume itself: the tool measures the part before and
+        after with the summary read, which keeps the selection and doesn't
+        rebuild, and fails when the change rounds to 0 (no share of the
+        part's volume, which failed small seeds in :meth:`pattern_circular`).
 
         Returns:
             AdapterResult[dict[str, Any]]: See :func:`patterns.pattern_linear`.
@@ -541,13 +587,18 @@ class SolidWorksFeaturesMixin:
         """Mirror solid bodies or features about a plane.
 
         ``InsertMirrorFeature`` returns a Feature object even when it mirrored
-        nothing, so the model's volume is measured before and after and the
-        call is reported as failed if the volume did not change (a mirrored
-        cut lowers it, a mirrored boss or body raises it). That check runs
-        here rather than inside the COM closure because ``get_mass_properties``
-        is the read path known to work - reading ``CreateMassProperty().Volume``
-        inline returns ``None`` when a plane is still in the selection set,
-        which silently disables the check.
+        nothing, so :func:`built_check.refusal` decides, as for
+        :meth:`pattern_circular`: SolidWorks' error code, then any change in
+        the part's volume (a mirrored cut lowers it, a mirrored boss or body
+        raises it), then (the volume unread) the mirror's faces. No change
+        beyond 0.1 % of the part's volume was "nothing", which failed every
+        mirrored feature smaller than that, such as a 0.5 mm well on a
+        27,000 mm³ part.
+
+        The volume is read with the summary read (no rebuild, the selection
+        kept; inside ``execute_workflow`` the read before is the last
+        feature's read after). ``CreateMassProperty().Volume`` read inline
+        would return ``None`` while a plane is selected.
 
         Args:
             features: Names of the bodies (or features) to mirror. For a body
@@ -564,9 +615,10 @@ class SolidWorksFeaturesMixin:
                 a 1819569 mm^3 wing about the Right Plane gave 3636460 mm^3.
 
         Returns:
-            AdapterResult[dict[str, Any]]: What was mirrored, and the volume
-            before, after and its change. ``ERROR`` when nothing was selected,
-            the call failed, or the volume did not change.
+            AdapterResult[dict[str, Any]]: What was mirrored, ``faces_made``
+            (and ``rebuild_issue`` for a warning), and the volume before,
+            after and its change (None when unread). ``ERROR`` when nothing
+            was selected, the call failed, or the mirror built nothing.
         """
         adapter = self._adapter(self)
         if not adapter.currentModel:
@@ -574,65 +626,101 @@ class SolidWorksFeaturesMixin:
                 status=AdapterResultStatus.ERROR, error="No active model"
             )
 
-        before = await self.get_mass_properties()
-        volume_before = (
-            before.data.volume if before.is_success and before.data else None
-        )
-
+        before = await _summary_keeping_selection(self, before_feature=True)
         result = _mirror_feature_impl(
             self, features, mirror_plane, merge, mirror_bodies
         )
         if not result.is_success:
             return result
-
-        after = await self.get_mass_properties()
-        volume_after = after.data.volume if after.is_success and after.data else None
-
-        if volume_before is None or volume_after is None:
-            return AdapterResult(
-                status=AdapterResultStatus.ERROR,
-                error=(
-                    "The mirror call returned a feature but the volume could "
-                    "not be read before and after, so whether any geometry was "
-                    "produced is unknown."
-                ),
-            )
-        if abs(volume_after - volume_before) <= volume_before * 0.001:
-            return AdapterResult(
-                status=AdapterResultStatus.ERROR,
-                error=(
-                    f"The mirror produced no new geometry (volume "
-                    f"{volume_before:.1f} -> {volume_after:.1f} mm3). "
-                    "SolidWorks returned a feature but mirrored nothing. With "
-                    "mirror_bodies=False this happens whenever the feature's "
-                    "own sketch does not sit on the mirror plane; try "
+        return await _checked_build(
+            self,
+            result,
+            before,
+            built_check.Wording(
+                what="mirror",
+                nothing="The mirror produced no new geometry",
+                advice=(
+                    "With mirror_bodies=False this happens whenever the "
+                    "feature's own sketch does not sit on the mirror plane; try "
                     "mirror_bodies=True to mirror the solid body instead."
                 ),
-            )
+                unknown="whether any geometry was produced",
+            ),
+        )
 
-        return _with_volume_change(result, volume_before, volume_after)
+
+async def _checked_build(
+    adapter: Any,
+    result: AdapterResult[dict[str, Any]],
+    before: dict[str, Any] | None,
+    wording: built_check.Wording,
+) -> AdapterResult[dict[str, Any]]:
+    """A new pattern's or mirror's result with the volume, or why it built nothing.
+
+    :func:`built_check.refusal` decides: SolidWorks' error code, then any
+    change in the part's volume, then (the volume unread) the feature's
+    faces. The part is read after the feature with the summary read (no
+    rebuild), unless SolidWorks failed it or the volume before didn't read.
+
+    Args:
+        adapter: A connected adapter.
+        result: The pattern or mirror call's successful result.
+        before: The part's summary before the call, or None.
+        wording: How the feature says it built nothing.
+
+    Returns:
+        AdapterResult[dict[str, Any]]: ``result`` with the volumes
+        (:func:`_with_volume_change`), or ``ERROR`` when it built nothing.
+    """
+    data = dict(result.data or {})
+    volume_before = _summary_volume(before)
+    volume_after = None
+    if volume_before is not None and not built_check.failed(data):
+        volume_after = _summary_volume(await _summary_keeping_selection(adapter))
+    error = built_check.refusal(data, volume_before, volume_after, wording)
+    if error is not None:
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error=error,
+            execution_time=result.execution_time,
+        )
+    return _with_volume_change(
+        AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data=data,
+            execution_time=result.execution_time,
+        ),
+        volume_before,
+        volume_after,
+    )
 
 
 def _with_volume_change(
-    result: AdapterResult[dict[str, Any]], before: float, after: float
+    result: AdapterResult[dict[str, Any]],
+    before: float | None,
+    after: float | None,
 ) -> AdapterResult[dict[str, Any]]:
     """A pattern or mirror's result, with the volume it changed.
 
     Args:
         result: The feature call's successful result.
-        before: The part's volume before, in mm³.
-        after: The part's volume after, in mm³.
+        before: The part's volume before, in mm³ (None when unread).
+        after: The part's volume after, in mm³ (None when unread).
 
     Returns:
         AdapterResult[dict[str, Any]]: ``result``'s data plus
         ``volume_before``, ``volume_after``, ``volume_change`` (negative for a
-        cut) and ``volume_ratio``.
+        cut) and ``volume_ratio``; the last two None unless both were read
+        (the ratio also for no volume before).
     """
     data = dict(result.data or {})
     data["volume_before"] = before
     data["volume_after"] = after
-    data["volume_change"] = after - before
-    data["volume_ratio"] = round(after / before, 6)
+    data["volume_change"] = None
+    data["volume_ratio"] = None
+    if before is not None and after is not None:
+        data["volume_change"] = round(after - before, built_check.VOLUME_DECIMALS)
+        data["volume_ratio"] = round(after / before, 6) if before else None
     return AdapterResult(
         status=AdapterResultStatus.SUCCESS,
         data=data,
@@ -1352,6 +1440,12 @@ def _create_sweep_impl(
     name is **not** the path.  In the common "draw profile, draw path, sweep"
     workflow this is unambiguous (exactly two sketches exist).
 
+    With ``circular_profile_diameter`` there is no profile sketch: only the
+    path is selected (mark 4) and ``CircularProfile`` sweeps a circle of
+    that diameter along it, as the API help's circular-profile cut-sweep
+    example does with ``InsertCutSwept5``. The path may be a curve feature
+    (a helix) as well as a sketch.
+
     Args:
         adapter: A fully connected ``PyWin32Adapter`` with a non-``None``
             ``currentModel``.
@@ -1388,6 +1482,15 @@ def _create_sweep_impl(
             status=AdapterResultStatus.ERROR,
             error="Sweep requires a 'path' sketch name",
         )
+    circle = getattr(params, "circular_profile_diameter", None)
+    if circle is not None and not float(circle) > 0:
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error=(
+                "Invalid request: circular_profile_diameter must be positive, "
+                f"not {circle}"
+            ),
+        )
 
     def _sweep_operation() -> SolidWorksFeature:
         """Inner COM closure that selects profile + path and runs the sweep.
@@ -1403,43 +1506,16 @@ def _create_sweep_impl(
 
         feature_manager = adapter.currentModel.FeatureManager
 
-        # Resolve the path name against the actual tree sketches so the
-        # profile/path comparison is on bare names, then pick the first
-        # non-path sketch as the profile.
-        sketch_names = _profile_feature_names(adapter)
-        path_name = params.path
-        for name in sketch_names:
-            if name == params.path or name.lower() == params.path.lower():
-                path_name = name
-                break
-
-        # Profile = the most recently created sketch that isn't the path.
-        # Preferring the latest sketch handles both a sketch path (profile is
-        # drawn first, so it's the only non-path sketch) and a helix/curve
-        # path (the helix's base-circle sketch precedes the profile in the
-        # tree, so "first non-path" would wrongly pick the base circle).
-        profile_name = None
-        last = getattr(adapter, "_last_sketch_name", None)
-        if last and last != path_name and last in sketch_names:
-            profile_name = last
-        if profile_name is None:
-            profile_name = next(
-                (name for name in reversed(sketch_names) if name != path_name), None
+        profile_name: str | None = None
+        path_name = str(params.path)
+        if circle is not None:
+            adapter._attempt(
+                lambda: adapter.currentModel.ClearSelection2(True), default=None
             )
-        if profile_name is None:
-            raise Exception(
-                "Sweep needs a profile sketch distinct from the path "
-                f"'{params.path}'. Sketches found: {sketch_names or 'none'}"
-            )
-
-        adapter._attempt(
-            lambda: adapter.currentModel.ClearSelection2(True), default=None
-        )
-
-        if not _select_named_feature(adapter, profile_name, 1, False):
-            raise Exception(f"Failed to select sweep profile sketch: {profile_name}")
-        if not _select_named_feature(adapter, path_name, 4, True):
-            raise Exception(f"Failed to select sweep path: {path_name}")
+            if not _select_named_feature(adapter, path_name, 4, False):
+                raise Exception(f"Failed to select sweep path: {path_name}")
+        else:
+            path_name, profile_name = _select_profile_and_path(adapter, params.path)
 
         twist = bool(getattr(params, "twist_along_path", False))
         twist_angle_deg = float(getattr(params, "twist_angle", 0.0))
@@ -1465,25 +1541,36 @@ def _create_sweep_impl(
             True,  # UseAutoSelect
             twist_angle_rad,  # TwistAngle (radians)
             True,  # BMergeSmoothFaces
-            False,  # CircularProfile
-            0.0,  # CircularProfileDiameter
-            0,  # Direction
+            circle is not None,  # CircularProfile
+            float(circle or 0.0) / 1000.0,  # CircularProfileDiameter (m)
+            0,  # Direction (swSweepDirection1)
         )
 
         if not feature:
-            raise Exception("Failed to create sweep feature")
+            raise Exception(
+                "Failed to create sweep feature"
+                + (
+                    f" (a Ø{float(circle):g} mm circle along {path_name}: is the "
+                    "circle wider than the path's tightest bend allows?)"
+                    if circle is not None
+                    else ""
+                )
+            )
 
+        parameters: dict[str, Any] = {
+            "profile": profile_name,
+            "path": path_name,
+            "twist_along_path": twist,
+            "twist_angle": twist_angle_deg,
+            "merge_result": bool(getattr(params, "merge_result", True)),
+        }
+        if circle is not None:
+            parameters["circular_profile_diameter"] = float(circle)
         return SolidWorksFeature(
             name=feature.Name,
             type="Sweep",
             id=adapter._get_feature_id(feature),
-            parameters={
-                "profile": profile_name,
-                "path": path_name,
-                "twist_along_path": twist,
-                "twist_angle": twist_angle_deg,
-                "merge_result": bool(getattr(params, "merge_result", True)),
-            },
+            parameters=parameters,
             properties={"created": datetime.now().isoformat()},
         )
 
@@ -1491,6 +1578,52 @@ def _create_sweep_impl(
         AdapterResult[SolidWorksFeature],
         adapter._handle_com_operation("create_sweep", _sweep_operation),
     )
+
+
+def _select_profile_and_path(adapter: Any, path: str) -> tuple[str, str]:
+    """Select a sweep's profile sketch (mark 1) and its path (mark 4).
+
+    The path name is resolved against the tree's sketches so the comparison
+    is on bare names. The profile is the most recently created sketch that
+    isn't the path: that handles both a sketch path (the profile is drawn
+    first, so it is the only other sketch) and a helix or curve path (the
+    helix's base-circle sketch precedes the profile in the tree, so the
+    first other sketch would wrongly be the base circle).
+
+    Returns:
+        tuple[str, str]: The path's and the profile's names.
+
+    Raises:
+        Exception: No profile sketch, or a selection failed.
+    """
+    sketch_names = _profile_feature_names(adapter)
+    path_name = path
+    for name in sketch_names:
+        if name == path or name.lower() == path.lower():
+            path_name = name
+            break
+
+    profile_name = None
+    last = getattr(adapter, "_last_sketch_name", None)
+    if last and last != path_name and last in sketch_names:
+        profile_name = last
+    if profile_name is None:
+        profile_name = next(
+            (name for name in reversed(sketch_names) if name != path_name), None
+        )
+    if profile_name is None:
+        raise Exception(
+            "Sweep needs a profile sketch distinct from the path "
+            f"'{path}'. Sketches found: {sketch_names or 'none'}"
+        )
+
+    adapter._attempt(lambda: adapter.currentModel.ClearSelection2(True), default=None)
+
+    if not _select_named_feature(adapter, profile_name, 1, False):
+        raise Exception(f"Failed to select sweep profile sketch: {profile_name}")
+    if not _select_named_feature(adapter, path_name, 4, True):
+        raise Exception(f"Failed to select sweep path: {path_name}")
+    return path_name, profile_name
 
 
 def _create_loft_impl(
@@ -3353,6 +3486,24 @@ def _select_face_edges_by_coord(
     return True
 
 
+def _metres_hint(point: tuple[float, float, float], entity_type: str) -> str:
+    """A note for a missed point that reads as mm: edge points are metres.
+
+    Every other input of the server is mm, so a point given in mm lands
+    metres from the part (MMPLA Lid build, 2026-12-06). Points within 1 m of
+    the origin get no note: there a miss is more likely a point off the edge.
+    """
+    if max(abs(v) for v in point) <= 1.0:
+        return ""
+    prefix = "face:" if entity_type == "FACE" else ""
+    metres = ",".join(f"{v / 1000:g}" for v in point)
+    millimetres = ", ".join(f"{v:g}" for v in point)
+    return (
+        " Edge points here are in metres, not mm like other inputs: for "
+        f"({millimetres}) mm give '{prefix}{metres}'."
+    )
+
+
 def _select_edge_specs(adapter: Any, edge_names: list[str], face_edges: bool) -> None:
     """Clear the selection, then select every spec of ``edge_names`` in order.
 
@@ -3391,22 +3542,28 @@ def _select_edge_specs(adapter: Any, edge_names: list[str], face_edges: bool) ->
         limits.check(f"selecting edge {idx + 1} of {len(edge_names)}")
         sel_name, x, y, z, entity_type = spec
         append = idx > 0  # first edge starts fresh, subsequent ones append
-        if sel_name == "" and entity_type == "FACE" and face_edges:
-            selected = _select_face_edges_by_coord(
-                adapter, x, y, z, append=append, picker=picker
-            )
-        elif sel_name == "":
-            # Coordinate-based: the body edge (or face) nearest the point.
-            selected = _select_edge_by_coord(
-                adapter,
-                x,
-                y,
-                z,
-                append=append,
-                mark=0,
-                entity_type=entity_type,
-                picker=picker,
-            )
+        if sel_name == "":
+            try:
+                if entity_type == "FACE" and face_edges:
+                    selected = _select_face_edges_by_coord(
+                        adapter, x, y, z, append=append, picker=picker
+                    )
+                else:
+                    # Coordinate-based: the body edge (or face) nearest the point.
+                    selected = _select_edge_by_coord(
+                        adapter,
+                        x,
+                        y,
+                        z,
+                        append=append,
+                        mark=0,
+                        entity_type=entity_type,
+                        picker=picker,
+                    )
+            except LookupError as exc:
+                raise LookupError(
+                    f"{exc}{_metres_hint((x, y, z), entity_type)}"
+                ) from exc
         else:
             selected = adapter._attempt(
                 lambda sn=sel_name, _x=x, _y=y, _z=z, _ap=append, _et=entity_type: (
@@ -3417,7 +3574,8 @@ def _select_edge_specs(adapter: Any, edge_names: list[str], face_edges: bool) ->
                 default=False,
             )
         if not selected:
-            raise LookupError(f"Failed to select edge: {edge_name}")
+            hint = _metres_hint((x, y, z), entity_type) if sel_name == "" else ""
+            raise LookupError(f"Failed to select edge: {edge_name}{hint}")
 
 
 def _add_fillet_impl(
@@ -4199,50 +4357,65 @@ def _suppress_feature_impl(
     if not adapter.currentModel:
         return AdapterResult(status=AdapterResultStatus.ERROR, error="No active model")
 
-    def _suppress_operation() -> dict[str, Any]:
-        feature = _select_feature_by_name(adapter, name)
-        if feature is None:
-            raise Exception(f"Feature not found: {name}")
-
-        was = _is_suppressed(adapter, feature)
-        # EditSuppress2/EditUnsuppress2 take no arguments, and late binding
-        # resolves them as properties on some dispatches: calling with ()
-        # performs the edit and *then* raises "'bool' object is not callable",
-        # so the operation succeeds while the caller sees a failure.
-        member = "EditSuppress2" if suppress else "EditUnsuppress2"
-        _, err = adapter._attempt_with_error(
-            lambda: adapter._get_attr_or_call(adapter.currentModel, member)
-        )
-        if err is not None:
-            action = "suppress" if suppress else "unsuppress"
-            raise Exception(f"Failed to {action} {name}: {err}")
-
-        adapter._attempt(lambda: adapter.currentModel.EditRebuild3(), default=None)
-
-        # Re-resolve: the dispatch held above can go stale across a rebuild.
-        refreshed = adapter._attempt(
-            lambda: adapter.currentModel.FeatureByName(name.split("@", 1)[0]),
-            default=None,
-        )
-        now = _is_suppressed(adapter, refreshed) if refreshed is not None else None
-        if now is not None and now != suppress:
-            action = "suppressed" if suppress else "unsuppressed"
-            raise Exception(
-                f"{name} reports suppressed={now} after being {action}; the "
-                "call was accepted but the feature state did not change."
-            )
-
-        return {
-            "feature": name,
-            "requested": suppress,
-            "suppressed": now,
-            "was_suppressed": was,
-        }
-
     return cast(
         AdapterResult[dict[str, Any]],
-        adapter._handle_com_operation("suppress_feature", _suppress_operation),
+        adapter._handle_com_operation(
+            "suppress_feature", lambda: _suppress_in_active(adapter, name, suppress)
+        ),
     )
+
+
+def _suppress_in_active(adapter: Any, name: str, suppress: bool) -> dict[str, Any]:
+    """Select a feature and suppress or unsuppress it with ``EditSuppress2`` / ``EditUnsuppress2``.
+
+    The body of :func:`_suppress_feature_impl`'s COM operation, also run by
+    ``configurations.set_suppression`` for a feature given no configurations.
+
+    Returns:
+        dict[str, Any]: ``feature``, ``requested``, ``suppressed`` (read back;
+        None when unreadable) and ``was_suppressed``.
+
+    Raises:
+        Exception: No such feature, or SolidWorks refused or kept the state.
+    """
+    feature = _select_feature_by_name(adapter, name)
+    if feature is None:
+        raise Exception(f"Feature not found: {name}")
+
+    was = _is_suppressed(adapter, feature)
+    # EditSuppress2/EditUnsuppress2 take no arguments, and late binding
+    # resolves them as properties on some dispatches: calling with ()
+    # performs the edit and *then* raises "'bool' object is not callable",
+    # so the operation succeeds while the caller sees a failure.
+    member = "EditSuppress2" if suppress else "EditUnsuppress2"
+    _, err = adapter._attempt_with_error(
+        lambda: adapter._get_attr_or_call(adapter.currentModel, member)
+    )
+    if err is not None:
+        action = "suppress" if suppress else "unsuppress"
+        raise Exception(f"Failed to {action} {name}: {err}")
+
+    adapter._attempt(lambda: adapter.currentModel.EditRebuild3(), default=None)
+
+    # Re-resolve: the dispatch held above can go stale across a rebuild.
+    refreshed = adapter._attempt(
+        lambda: adapter.currentModel.FeatureByName(name.split("@", 1)[0]),
+        default=None,
+    )
+    now = _is_suppressed(adapter, refreshed) if refreshed is not None else None
+    if now is not None and now != suppress:
+        action = "suppressed" if suppress else "unsuppressed"
+        raise Exception(
+            f"{name} reports suppressed={now} after being {action}; the "
+            "call was accepted but the feature state did not change."
+        )
+
+    return {
+        "feature": name,
+        "requested": suppress,
+        "suppressed": now,
+        "was_suppressed": was,
+    }
 
 
 def _rename_feature_impl(
@@ -5013,10 +5186,10 @@ def _mirror_feature_impl(
     call. Everything it acts on must be pre-selected under the right mark, so
     the marks are the whole game - see ``_MIRROR_MARK_*``.
 
-    Whether the mirror actually produced geometry is checked by the caller,
-    which can read volume through ``get_mass_properties``. Of features (not
-    bodies), one that a listed pattern or mirror repeats already is left out
-    first (:mod:`.pattern_seeds`).
+    What the new mirror built (its faces and error code,
+    :func:`built_check.facts`) is read here, and judged by the caller. Of
+    features (not bodies), one that a listed pattern or mirror repeats
+    already is left out first (:mod:`.pattern_seeds`).
 
     Args:
         adapter: A connected ``PyWin32Adapter`` with a valid ``currentModel``.
@@ -5028,7 +5201,8 @@ def _mirror_feature_impl(
     Returns:
         AdapterResult[dict[str, Any]]: The mirror feature's name and inputs:
         ``mirrored`` is what was selected, and ``left_out`` (when any was)
-        each ``feature`` left out with the ``patterned_by`` that repeats it.
+        each ``feature`` left out with the ``patterned_by`` that repeats it;
+        then :func:`built_check.facts`.
 
     Raises:
         Exception: Propagated through ``_handle_com_operation``.
@@ -5131,6 +5305,7 @@ def _mirror_feature_impl(
             "mirror_plane": mirror_plane,
             "merge": bool(merge),
             "mirror_bodies": bool(mirror_bodies),
+            **built_check.facts(adapter, feature),
         }
 
     return cast(
@@ -5167,9 +5342,10 @@ def _pattern_circular_impl(
     help, ``IFeatureManager::FeatureCircularPattern5``); ``FlipDirection``
     patterns the other way round the axis.
 
-    Whether anything was produced is checked by the caller, which can read
-    volume through ``get_mass_properties``. A listed feature that a listed
-    pattern or mirror repeats already is left out first (:mod:`.pattern_seeds`).
+    What the new pattern built (its faces and error code,
+    :func:`built_check.facts`) is read here, and judged by the caller. A
+    listed feature that a listed pattern or mirror repeats already is left
+    out first (:mod:`.pattern_seeds`).
 
     Args:
         adapter: A connected ``PyWin32Adapter`` with a valid ``currentModel``.
@@ -5183,7 +5359,8 @@ def _pattern_circular_impl(
     Returns:
         AdapterResult[dict[str, Any]]: The pattern's name and inputs:
         ``patterned`` is what was selected, and ``left_out`` (when any was)
-        each ``feature`` left out with the ``patterned_by`` that repeats it.
+        each ``feature`` left out with the ``patterned_by`` that repeats it;
+        then :func:`built_check.facts`.
 
     Raises:
         Exception: Propagated through ``_handle_com_operation``.
@@ -5306,6 +5483,7 @@ def _pattern_circular_impl(
             "angle": float(angle),
             "equal_spacing": bool(equal_spacing),
             "reverse_direction": bool(reverse_direction),
+            **built_check.facts(adapter, feature),
         }
 
     return cast(

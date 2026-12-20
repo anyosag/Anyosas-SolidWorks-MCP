@@ -7,6 +7,7 @@ when SolidWorks is not available.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import math
 import os
@@ -32,6 +33,7 @@ from .base import (
     SolidWorksModel,
     SweepParameters,
 )
+from .solidworks import configurations as _configs
 from .solidworks import view_matrix as _view_matrix
 from .solidworks.drawing_standard import gtol_problem
 from .solidworks.equations import equation_refusal
@@ -470,6 +472,13 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         # its sketch-entity registry.
         self._sketch_entity_ids: set[str] = set()
         self._dimensions: dict[str, float] = {}
+        # The units and kind of a dimension that isn't a length (an angle
+        # mate's), as get_dimension reports them.
+        self._dimension_kinds: dict[str, tuple[str, str]] = {}
+        # Each document's configurations, by path (or title): ``names``, and
+        # for each inactive one its dimension ``values`` and ``suppressed``
+        # names. The active one's are _dimensions and _suppressed_features.
+        self._configurations: dict[str, dict[str, Any]] = {}
         # Assembly components inserted via insert_component, keyed by
         # insertion order. See insert_component/list_components/add_mate.
         self._components: list[str] = []
@@ -480,6 +489,9 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         # Documents loaded without a window (path -> title, modified, used_by);
         # tests put leftovers of a closed assembly here.
         self._hidden_documents: dict[str, dict[str, Any]] = {}
+        # Test hook: what open_model's reference check finds per path
+        # (missing, unreachable, ...); none missing for any other.
+        self._reference_checks: dict[str, dict[str, Any]] = {}
         # Test hook: open_model titles documents without their extension, as
         # SolidWorks does when Windows hides known file extensions, so a part
         # and an assembly of one name share a title.
@@ -494,6 +506,12 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         # Each component's origin (mm) and rotation rows, as
         # set_component_transform reads them back.
         self._component_transforms: dict[str, dict[str, Any]] = {}
+        # Colours set by set_appearance: (document, scope, name) -> the nine
+        # material values; a part's own under scope "part" and name "".
+        self._appearances: dict[tuple[str, str, str], list[float]] = {}
+        # Test hook: mates replace_component reports in error afterwards,
+        # each {"mate", "type", "code"} and "before": True when it already was.
+        self.injected_mate_errors: list[dict[str, Any]] = []
         # Drawing views placed via create_drawing_view / add_drawing_view /
         # create_technical_drawing, in sheet order. See list_drawing_views.
         self._drawing_views: list[str] = []
@@ -673,6 +691,7 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Mock opening a SolidWorks model.
 
@@ -681,6 +700,11 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             list_documents (bool): Also give ``metadata["open_documents"]``.
             summarize (bool): Also give ``metadata["contents"]``: the mock's
                 feature rows and, for a part, its body names.
+            missing_references (str | None): Also give
+                ``metadata["reference_check"]``: ``_reference_checks``' entry
+                for the path, or none missing. ``"ask"`` refuses one that
+                lists unreachable files, as the live adapter does; ``"skip"``
+                with something missing adds what it would have skipped.
 
         Returns:
             AdapterResult[SolidWorksModel]: The result produced by the operation.
@@ -712,6 +736,13 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                 status=AdapterResultStatus.ERROR,
                 error=f"Unsupported file type: {file_path}",
             )
+        found = (
+            self._mock_reference_check(file_path, model_type, missing_references)
+            if missing_references is not None
+            else None
+        )
+        if isinstance(found, AdapterResult):
+            return found
 
         # Create mock model
         model_name = file_path.split("/")[-1].split("\\")[-1]
@@ -758,9 +789,52 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                     ),
                 }
             }
+        if found is not None:
+            result.metadata = {**(result.metadata or {}), "reference_check": found}
         if list_documents:
             _with_open_documents(result, self._models, self._current_model)
         return result
+
+    def _mock_reference_check(
+        self, file_path: str, model_type: str, choice: str
+    ) -> dict[str, Any] | AdapterResult[SolidWorksModel]:
+        """What the live pre-check would say (``_reference_checks``), or its refusal."""
+        from .solidworks import reference_check
+
+        found: dict[str, Any] = {
+            "references": 0,
+            "missing": [],
+            "unreachable": [],
+            "unreachable_hosts": [],
+            "holds_missing": [],
+            "search_folders_unreachable": [],
+            "seconds": 0.0,
+            **copy.deepcopy(self._reference_checks.get(file_path, {})),
+        }
+        refused = reference_check.refusal(found, None if choice == "ask" else choice)
+        if refused is not None:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=refused,
+                data={"reference_check": found},
+            )
+        absent = [
+            {"path": e["path"], "reason": reason}
+            for reason, entries in (
+                ("missing", found["missing"]),
+                ("host_unreachable", found["unreachable"]),
+            )
+            for e in entries
+        ]
+        if choice == "skip" and absent:
+            found["skipped"] = {
+                "mode": {"Assembly": "large_design_review", "Drawing": "detailing"}.get(
+                    model_type, "normal"
+                ),
+                "not_loaded": absent,
+                "settings_changed": {},
+            }
+        return found
 
     async def open_model_read_only(
         self,
@@ -768,6 +842,7 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Mock opening a model read-only: ``open_model``, marked read-only.
 
@@ -779,7 +854,10 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             "read_only"
         )
         result = await self.open_model(
-            file_path, list_documents=list_documents, summarize=summarize
+            file_path,
+            list_documents=list_documents,
+            summarize=summarize,
+            missing_references=missing_references,
         )
         if result.is_success and result.data is not None:
             result.data.properties = {
@@ -835,6 +913,7 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         overwrite_modified_references: bool = False,
         *,
         list_documents: bool = False,
+        list_used: bool = False,
     ) -> AdapterResult[Any]:
         """Mock closing the current model.
 
@@ -847,6 +926,8 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             overwrite_modified_references (bool): See
                 ``SolidWorksAdapter.close_model``.
             list_documents (bool): Also give ``metadata["open_documents"]``.
+            list_used (bool): Also give ``metadata["used_documents"]``: an
+                assembly's component files (``_component_files``).
 
         Returns:
             AdapterResult[Any]: The result produced by the operation.
@@ -870,12 +951,21 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         self._models.pop(closing.path, None)
         self._current_model = None
 
+        # Only that document goes, as live when another shares its title.
+        metadata: dict[str, Any] = {
+            "closed": [document_label(closing.name, closing.path)]
+        }
+        if list_used:
+            metadata["used_documents"] = (
+                list(dict.fromkeys(self._component_files.values()))
+                if closing.type == "Assembly"
+                else []
+            )
         result: AdapterResult[Any] = AdapterResult(
             status=AdapterResultStatus.SUCCESS,
             data=None,
             execution_time=self._delays["model_operation"],
-            # Only that document goes, as live when another shares its title.
-            metadata={"closed": [document_label(closing.name, closing.path)]},
+            metadata=metadata,
         )
         if list_documents:
             _with_open_documents(result, self._models, self._current_model)
@@ -929,8 +1019,9 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
 
         Args:
             include_suppressed (bool): The include suppressed value. Defaults to False.
-            max_assembly_depth (int): Sub-assembly recursion budget. Ignored
-                for non-Assembly models. Defaults to 2.
+            max_assembly_depth (int): How many levels of components to list;
+                0 is the assembly's own tree alone. Ignored for non-Assembly
+                models. Defaults to 2.
 
         Returns:
             AdapterResult[list[dict[str, Any]]]: The result produced by the operation.
@@ -944,7 +1035,7 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         await asyncio.sleep(self._delays["feature_operation"] / 2)
         self._operation_count += 1
 
-        is_assembly = self._current_model.type == "Assembly"
+        is_assembly = self._current_model.type == "Assembly" and max_assembly_depth > 0
 
         # Seed realistic feature names for empty mock state.
         if not self._features:
@@ -2188,6 +2279,9 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                 "references": references,
                 "count": len(references),
                 "missing": [r["path"] for r in references if not r["exists"]],
+                # The mock asks no network host.
+                "unreachable": [],
+                "unreachable_hosts": [],
             },
         )
 
@@ -2510,9 +2604,11 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         """Mock configuration listing for the active model.
 
         Returns:
-            AdapterResult[list[str]]: The result produced by the operation.
+            AdapterResult[list[str]]: The names; ``metadata["active"]`` is the
+            active one, as the real adapter gives it.
         """
-        if not self._current_model:
+        record = self._mock_configs()
+        if record is None:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR,
                 error="No active model",
@@ -2521,13 +2617,125 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         await asyncio.sleep(self._delays["model_operation"] / 2)
         self._operation_count += 1
 
-        active = self._current_model.configuration or "Default"
-        configs = [active] if active == "Default" else ["Default", active]
-
         return AdapterResult(
             status=AdapterResultStatus.SUCCESS,
-            data=configs,
+            data=list(record["names"]),
             execution_time=self._delays["model_operation"] / 2,
+            metadata={"active": self._mock_active()},
+        )
+
+    def _mock_active(self) -> str:
+        """The active document's active configuration."""
+        return (self._current_model.configuration if self._current_model else None) or (
+            "Default"
+        )
+
+    def _mock_configs(self) -> dict[str, Any] | None:
+        """The active document's configurations (``_configurations``); None with no document.
+
+        A document starts with "Default", and its own configuration when it
+        names another, as the mock always listed them.
+        """
+        model = self._current_model
+        if model is None:
+            return None
+        active = self._mock_active()
+        return self._configurations.setdefault(
+            model.path or model.name,
+            {
+                "names": ["Default"] if active == "Default" else ["Default", active],
+                "values": {},
+                "suppressed": {},
+            },
+        )
+
+    def _mock_show(self, record: dict[str, Any], config: str) -> None:
+        """Activate ``config``: keep the active one's values, bring out ``config``'s."""
+        old = self._mock_active()
+        if old == config:
+            return
+        record["values"][old] = dict(self._dimensions)
+        record["suppressed"][old] = set(self._suppressed_features)
+        self._dimensions.update(record["values"].pop(config, {}))
+        self._suppressed_features = record["suppressed"].pop(
+            config, set(self._suppressed_features)
+        )
+        cast(SolidWorksModel, self._current_model).configuration = config
+
+    def _mock_value_in(self, record: dict[str, Any], config: str, name: str) -> Any:
+        """A dimension's value in ``config``: the active one's, or the one kept for it."""
+        if config == self._mock_active():
+            return self._dimensions.get(name)
+        return record["values"].get(config, {}).get(name, self._dimensions.get(name))
+
+    def _mock_reached(
+        self, configurations: Any, record: dict[str, Any]
+    ) -> list[str] | str:
+        """The configurations ``configurations`` reaches, or why it can't (a str)."""
+        try:
+            scope = _configs.read_scope(configurations)
+            return _configs.resolve(scope, record["names"], self._mock_active())
+        except (LookupError, ValueError) as exc:
+            return str(exc)
+
+    async def manage_configurations(
+        self, action: str, name: str, new_name: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock adding, activating, renaming and deleting configurations.
+
+        Refuses what the real adapter refuses (``configurations.manage_problem``).
+        An added configuration copies the active one's values and becomes
+        active.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        record = self._mock_configs()
+        if record is None:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="No active model"
+            )
+        if self._current_model and self._current_model.type == "Drawing":
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error="manage_configurations needs an active part or assembly.",
+            )
+        names: list[str] = record["names"]
+        before = self._mock_active()
+        problem = _configs.manage_problem(action, name, new_name, names, before)
+        if problem:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=problem)
+        target = name.strip() if action == "add" else _configs.spelled(name, names)
+        target = cast(str, target)
+        if action == "add":
+            names.append(target)
+            self._mock_show(record, target)
+        elif action == "activate":
+            self._mock_show(record, target)
+        elif action == "rename":
+            renamed = cast(str, new_name).strip()
+            names[names.index(target)] = renamed
+            for kept in (record["values"], record["suppressed"]):
+                if target in kept:
+                    kept[renamed] = kept.pop(target)
+            if before == target:
+                cast(SolidWorksModel, self._current_model).configuration = renamed
+            target = renamed
+        else:
+            names.remove(target)
+            record["values"].pop(target, None)
+            record["suppressed"].pop(target, None)
+        self._operation_count += 1
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={
+                "action": action,
+                "configuration": target,
+                "active": self._mock_active(),
+                "previously_active": before,
+                "configurations": list(names),
+            },
+            execution_time=self._delays["model_operation"],
         )
 
     async def create_part(
@@ -2896,16 +3104,28 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         await asyncio.sleep(self._delays["feature_operation"])
         self._operation_count += 1
 
+        circle = getattr(params, "circular_profile_diameter", None)
+        if circle is not None and not circle > 0:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=(
+                    "Invalid request: circular_profile_diameter must be positive, "
+                    f"not {circle}"
+                ),
+            )
         feature_id = f"Boss-Sweep{len(self._features) + 1}"
+        parameters: dict[str, Any] = {
+            "path": params.path,
+            "twist_along_path": params.twist_along_path,
+            "twist_angle": params.twist_angle,
+        }
+        if circle is not None:
+            parameters["circular_profile_diameter"] = float(circle)
         feature = SolidWorksFeature(
             name=feature_id,
             type="Sweep",
             id=str(uuid.uuid4()),
-            parameters={
-                "path": params.path,
-                "twist_along_path": params.twist_along_path,
-                "twist_angle": params.twist_angle,
-            },
+            parameters=parameters,
             properties={"created": datetime.now().isoformat(), "mock": True},
         )
 
@@ -4329,41 +4549,59 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             metadata={"exported_format": format_type, "file_path": file_path},
         )
 
-    async def get_dimension(self, name: str) -> AdapterResult[dict[str, Any]]:
-        """Mock getting a dimension value (every mock dimension is a length).
+    async def get_dimension(
+        self, name: str, configurations: str | list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock getting a dimension value (a length, unless an angle mate's).
 
         Args:
             name (str): The name value.
+            configurations: Also read it there (``"this"``, ``"all"`` or names).
 
         Returns:
-            AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``.
+            AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``;
+            with ``configurations``, ``by_configuration``.
         """
         await asyncio.sleep(0.05)  # Very fast operation
         self._operation_count += 1
 
-        if name in self._dimensions:
-            return AdapterResult(
-                status=AdapterResultStatus.SUCCESS,
-                data={"value": self._dimensions[name], "units": "mm", "kind": "length"},
-                execution_time=0.05,
-            )
-        else:
+        if name not in self._dimensions:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR, error=f"Dimension '{name}' not found"
             )
+        units, kind = self._dimension_kinds.get(name, ("mm", "length"))
+        data: dict[str, Any] = {
+            "value": self._dimensions[name],
+            "units": units,
+            "kind": kind,
+        }
+        record = self._mock_configs() if configurations is not None else None
+        if record is not None:
+            reached = self._mock_reached(configurations, record)
+            if isinstance(reached, str):
+                return AdapterResult(status=AdapterResultStatus.ERROR, error=reached)
+            data["by_configuration"] = {
+                config: self._mock_value_in(record, config, name) for config in reached
+            }
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS, data=data, execution_time=0.05
+        )
 
     async def set_dimension(
-        self, name: str, value: float
+        self, name: str, value: float, configurations: str | list[str] | None = None
     ) -> AdapterResult[dict[str, Any]]:
-        """Mock setting a dimension value (every mock dimension is a length).
+        """Mock setting a dimension value (a length, unless an angle mate's).
 
         Args:
             name (str): The name value.
             value (float): The value value.
+            configurations: Set it only there (``"this"``, ``"all"`` or
+                names); None sets the active configuration's, as before.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``old_value``, ``new_value``,
-            ``units`` and ``kind``.
+            ``units`` and ``kind``; with ``configurations``, also
+            ``configurations`` and ``by_configuration``.
         """
         await asyncio.sleep(0.1)  # Fast operation
         self._operation_count += 1
@@ -4374,17 +4612,36 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                 status=AdapterResultStatus.ERROR,
                 error=equation_refusal(name, equation),
             )
+        record = self._mock_configs() if configurations is not None else None
+        reached: list[str] | str = []
+        if record is not None:
+            reached = self._mock_reached(configurations, record)
+            if isinstance(reached, str):
+                return AdapterResult(status=AdapterResultStatus.ERROR, error=reached)
         old_value = self._dimensions.get(name)
-        self._dimensions[name] = value
+        units, kind = self._dimension_kinds.get(name, ("mm", "length"))
+        data: dict[str, Any] = {
+            "old_value": old_value,
+            "new_value": value,
+            "units": units,
+            "kind": kind,
+        }
+        if record is None:
+            self._dimensions[name] = value
+        else:
+            for config in reached:
+                if config == self._mock_active():
+                    self._dimensions[name] = value
+                else:
+                    record["values"].setdefault(config, {})[name] = value
+            data["configurations"] = list(reached)
+            data["by_configuration"] = {
+                config: self._mock_value_in(record, config, name) for config in reached
+            }
 
         return AdapterResult(
             status=AdapterResultStatus.SUCCESS,
-            data={
-                "old_value": old_value,
-                "new_value": value,
-                "units": "mm",
-                "kind": "length",
-            },
+            data=data,
             execution_time=0.1,
         )
 
@@ -5141,13 +5398,26 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             execution_time=0.05,
         )
 
-    async def close_leftover_documents(self) -> AdapterResult[dict[str, Any]]:
-        """Mock closing the hidden documents nothing uses; modified ones stay."""
+    async def close_leftover_documents(
+        self, released: list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock closing the hidden documents nothing uses; modified ones stay.
+
+        A ``released`` document with a window (in ``_models``) is closed
+        too, unless it is the active one; the mock's open documents are never
+        modified or used by another.
+        """
         if not self._connected:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR, error="Not connected to SolidWorks"
             )
         closed, kept = [], []
+        active = self._current_model.path if self._current_model else None
+        for path in dict.fromkeys(released or []):
+            model = self._models.get(path)
+            if model is not None and path != active:
+                del self._models[path]
+                closed.append({"title": model.name, "path": path, "lock_file": None})
         for path, hidden in list(self._hidden_documents.items()):
             if path in self._models or hidden.get("used_by"):
                 continue
@@ -5159,7 +5429,12 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             closed.append({**entry, "lock_file": None})
         return AdapterResult(
             status=AdapterResultStatus.SUCCESS,
-            data={"closed": closed, "still_loaded": [], "kept_modified": kept},
+            data={
+                "closed": closed,
+                "still_loaded": [],
+                "kept_modified": kept,
+                "in_use": [],
+            },
             execution_time=0.05,
         )
 
@@ -5413,6 +5688,159 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                 "move_features": moves,
             },
             execution_time=self._delays["feature_operation"],
+        )
+
+    def _mock_imported_bodies(self, plan: Any) -> dict[str, dict[str, Any]]:
+        """The bodies the mock makes of an imported file.
+
+        An STL's own mesh, read in its units: one solid or surface body with
+        the mesh's box (and, for a solid, its volume), none for a graphics
+        body. Any other file holds ``inserted_part_bodies_mm[<file stem>]``,
+        a 10 mm cube when unset, as ``insert_part`` gives for the same name.
+        """
+        from ..utils.stl_mesh import read_triangles
+
+        if plan.format == "STL":
+            if plan.stl_kind == "graphics":
+                return {}
+            corners = [
+                c for t in read_triangles(plan.source, plan.stl_units) for c in t
+            ]
+            box = [min(corners[k::3]) for k in range(3)]
+            box += [max(corners[k::3]) for k in range(3)]
+            volume = plan.source_check.get("volume_mm3")
+            body = self._mock_body(box, volume if plan.stl_kind == "solid" else 0.0)
+            body["kind"] = plan.stl_kind
+            return {"Imported1": body}
+        stem = os.path.splitext(os.path.basename(plan.target))[0]
+        given = self.inserted_part_bodies_mm.get(stem) or {
+            "Imported1": [0.0, 0.0, 0.0, 10.0, 10.0, 10.0]
+        }
+        return {name: self._mock_body(list(box)) for name, box in given.items()}
+
+    async def import_model(
+        self,
+        file_path: str,
+        save_path: str | None = None,
+        *,
+        into: str | None = None,
+        overwrite: bool = False,
+        stl_units: str = "mm",
+        stl_kind: str = "solid",
+        max_triangles: int = 200_000,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock importing a file: the real adapter's checks, then a small part file.
+
+        The file is checked as the real adapter checks it (``plan_import``)
+        and a placeholder ``.SLDPRT`` is written at the target, so
+        ``insert_part`` and ``insert_component`` find it. The bodies are
+        :meth:`_mock_imported_bodies`'. With ``into`` None the new part is
+        open and active (its bodies are ``list_bodies``'); with ``part`` or
+        ``assembly`` that document must be active, and stays so.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks import importing
+
+        if into not in importing.INTO:
+            return self._mock_invalid(f"into must be part or assembly, not {into!r}.")
+        if not self._connected:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="Not connected to SolidWorks"
+            )
+        try:
+            plan = importing.plan_import(
+                file_path,
+                save_path,
+                overwrite=overwrite,
+                stl_units=stl_units,
+                stl_kind=stl_kind,
+                max_triangles=max_triangles,
+            )
+        except (LookupError, ValueError) as exc:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
+        if into is not None:
+            model = self._current_model
+            if model is None:
+                return AdapterResult(
+                    status=AdapterResultStatus.ERROR,
+                    error="No active document to import into",
+                )
+            wanted = {"part": "Part", "assembly": "Assembly"}.get(into)
+            if model.type != wanted:
+                kind = {"Assembly": "an assembly"}.get(
+                    model.type, f"a {model.type.lower()}"
+                )
+                return self._mock_invalid(importing.wrong_document(into, kind))
+        held = next(
+            (
+                m
+                for m in self._models.values()
+                if os.path.normcase(os.path.abspath(m.path))
+                == os.path.normcase(plan.target)
+            ),
+            None,
+        )
+        if held is not None:
+            return self._mock_invalid(importing.target_open(plan.target, held.name))
+        await asyncio.sleep(self._delays["model_operation"])
+        self._operation_count += 1
+        bodies = self._mock_imported_bodies(plan)
+        os.makedirs(os.path.dirname(plan.target), exist_ok=True)
+        with open(plan.target, "wb") as handle:
+            handle.write(b"mock part imported from " + plan.source.encode("utf-8"))
+        stem = os.path.splitext(os.path.basename(plan.target))[0]
+        self.inserted_part_bodies_mm.setdefault(
+            stem, {name: body["box"] for name, body in bodies.items()}
+        )
+        rows = []
+        for name, body in bodies.items():
+            facts = self._mock_facts(name, body)
+            kind = body.get("kind", "solid")
+            row = {"name": name, "kind": kind}
+            if kind == "solid":
+                row["volume_mm3"] = facts["volume_mm3"]
+            else:
+                row["area_mm2"] = facts["surface_area_mm2"]
+            row.update({k: facts[k] for k in ("box_mm", "size_mm", "face_count")})
+            rows.append(row)
+        title = os.path.basename(plan.target)
+        if into is None:
+            model = SolidWorksModel(
+                path=plan.target,
+                name=os.path.splitext(title)[0] if self.hide_extensions else title,
+                type="Part",
+                is_active=True,
+                configuration="Default",
+                properties={"imported_from": plan.source},
+            )
+            self._models[plan.target] = model
+            self._current_model = model
+            self._part_bodies[plan.target] = {
+                name: body
+                for name, body in bodies.items()
+                if body.get("kind") != "surface"
+            }
+        feature = "Imported1" if bodies else "Graphics1"
+        data: dict[str, Any] = {
+            "source": plan.source_facts(),
+            "file_path": plan.target,
+            "replaced": plan.replaces,
+            "document": None if into is not None else self._current_model.name,
+            **importing.body_summary(rows),
+            "features": [{"name": feature, "type": "BaseBody"}],
+            "settings": [label for *_rest, label in importing.preference_changes(plan)],
+            "settings_restored": True,
+        }
+        if plan.format == "STL":
+            data["stl"] = plan.stl_facts()
+        if into is not None:
+            data["closed_documents"] = [title]
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data=data,
+            execution_time=self._delays["model_operation"],
         )
 
     async def combine_bodies(
@@ -6127,6 +6555,188 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             execution_time=self._delays["model_operation"],
         )
 
+    def _mock_solids(
+        self, names: list[str] | None, role: str, leave_out: str | None = None
+    ) -> tuple[str, dict[str, list[float]], list[dict[str, str]]] | str:
+        """The named bodies' or components' boxes (mm, placed), or the refusal.
+
+        Without names, every body, or every shown component with a box (the
+        rest are ``skipped``), but ``leave_out``.
+        """
+        from .solidworks.clearance import transform_box
+
+        if self._current_model.type == "Part":
+            store = self._mock_bodies()
+            chosen = names or [n for n in store if n != leave_out]
+            missing = self._mock_missing(chosen)
+            if missing is not None:
+                return str(missing.error)
+            return "bodies", {n: list(store[n]["box"]) for n in chosen}, []
+        chosen = names or [n for n in self._components if n != leave_out]
+        absent = [n for n in chosen if n not in self._components]
+        if absent:
+            return (
+                f"Component(s) not found: {', '.join(absent)}. "
+                f"The assembly holds: {', '.join(self._components)}."
+            )
+        boxes: dict[str, list[float]] = {}
+        skipped: list[dict[str, str]] = []
+        for name in chosen:
+            box = self.component_boxes_mm.get(name, self._DEFAULT_COMPONENT_BOX_MM)
+            if not names and not self._component_visibility.get(name, True):
+                skipped.append({"name": name, "why": "hidden"})
+            elif box is None and names:
+                return (
+                    f"Invalid request: {role} {name!r} holds no solid body, so "
+                    "there is nothing of it to measure."
+                )
+            elif box is None:
+                skipped.append({"name": name, "why": "no solid body"})
+            else:
+                boxes[name] = transform_box(box, *self._mock_placement(name))
+        return "components", boxes, skipped
+
+    async def linear_travel(
+        self,
+        moving: str,
+        direction: list[float],
+        others: list[str] | None = None,
+        axis_frame: str = "assembly",
+        range_mm: list[float] | None = None,
+        step_mm: float = 1.0,
+        tolerance_mm: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock a slide's contacts: the real search, on each one's box.
+
+        A part's bodies and an assembly's components stand in for their boxes
+        (``part_bodies_mm``, ``component_boxes_mm``); nothing moves.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks.linear_travel import box_travel, in_frame, range_problem
+        from .solidworks.placement import unit_vector
+
+        model = self._current_model
+        if model is None:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="No active model"
+            )
+        if model.type not in ("Part", "Assembly"):
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=(
+                    "linear_travel needs an active part or assembly document "
+                    f"(active document is {model.type.lower()})."
+                ),
+            )
+        span = list(range_mm or (-50.0, 50.0))
+        problem = range_problem(span, step_mm, tolerance_mm)
+        if problem:
+            return self._mock_invalid(problem)
+        if others and moving in others:
+            return self._mock_invalid(
+                f"{moving!r} is the one that slides; leave it out of others."
+            )
+        own = self._mock_solids([moving], "moving")
+        if isinstance(own, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=own)
+        found = self._mock_solids(list(others or []), "other", leave_out=moving)
+        if isinstance(found, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=found)
+        kind, boxes, skipped = found
+        if not boxes:
+            return self._mock_invalid("there is nothing to slide it against.")
+        rows = self._mock_placement(moving)[0] if kind == "components" else None
+        u = in_frame(direction, rows) if rows and axis_frame == "moving" else None
+        await asyncio.sleep(self._delays["model_operation"])
+        data = box_travel(
+            own[1][moving],
+            boxes,
+            u or unit_vector(direction),
+            span,
+            step_mm,
+            tolerance_mm,
+        )
+        extra: dict[str, Any] = {}
+        if kind == "components":
+            extra = {
+                "axis_frame": axis_frame,
+                "skipped": skipped,
+                "restored": True,
+                "mates": 0,
+            }
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={"kind": kind, "moving": moving, **data, **extra},
+            execution_time=self._delays["model_operation"],
+        )
+
+    async def enclosed_volume(
+        self,
+        components: list[str] | None = None,
+        box_mm: list[float] | None = None,
+        min_volume_mm3: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock the cavities: each body or component stands in for its box.
+
+        Boxes do close space between them (six plates make a closed box), so
+        the cells of space they leave are joined and sorted as the real
+        adapter sorts its pieces (``enclosed_volume.box_cavities``).
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks.enclosed_volume import (
+            around,
+            box_cavities,
+            box_problem,
+            cavity_reply,
+            corner_box,
+        )
+
+        model = self._current_model
+        if model is None:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="No active model"
+            )
+        if model.type not in ("Part", "Assembly"):
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=(
+                    "enclosed_volume needs an active part or assembly document "
+                    f"(active document is {model.type.lower()})."
+                ),
+            )
+        problem = box_problem(box_mm)
+        if problem:
+            return self._mock_invalid(problem)
+        if components and len(set(components)) != len(components):
+            return self._mock_invalid("components names one twice.")
+        found = self._mock_solids(list(components or []), "component")
+        if isinstance(found, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=found)
+        kind, boxes, skipped = found
+        if not boxes:
+            return self._mock_invalid(
+                "no shown component of the assembly holds a solid body."
+            )
+        await asyncio.sleep(self._delays["model_operation"])
+        cavities, open_pieces = box_cavities(list(boxes.values()), box_mm)
+        region = corner_box(box_mm) if box_mm else around(list(boxes.values()))
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={
+                "kind": kind,
+                "components": list(boxes),
+                "skipped": skipped,
+                "region_mm": [round(float(v), 4) + 0.0 for v in region],
+                "region": "given" if box_mm else "around",
+                **cavity_reply(cavities, open_pieces, min_volume_mm3),
+            },
+            execution_time=self._delays["model_operation"],
+        )
+
     #: The mock's default planes: a point on each (mm) and its normal.
     _MOCK_PLANES: dict[str, tuple[list[float], list[float]]] = {
         "Front Plane": ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
@@ -6226,6 +6836,126 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                 "density_g_cm3": density,
                 "density_source": source,
             },
+            execution_time=self._delays["model_operation"],
+        )
+
+    def _mock_plane(
+        self,
+        plane: str | None,
+        point_mm: list[float] | None,
+        normal: list[float] | None,
+    ) -> tuple[str | None, list[float], list[float]] | str:
+        """The plane asked for (name, point mm, normal), or the refusal."""
+        from .solidworks.placement import unit_vector
+        from .solidworks.plane_volume import plane_problem
+        from .solidworks.sketch import plane_candidates_for
+
+        problem = plane_problem(plane, point_mm, normal)
+        if problem:
+            return f"Invalid request: {problem}"
+        if not plane:
+            origin = [float(v) for v in point_mm or ()]
+            return None, origin, unit_vector(normal or ())
+        names = plane_candidates_for(plane)[1]
+        known = next((n for n in names if n in self._MOCK_PLANES), None)
+        if known is None:
+            return (
+                f"Plane not found: {plane}. Use a plane's name from list_features, "
+                "such as Top Plane, or give point_mm and normal."
+            )
+        origin, direction = self._MOCK_PLANES[known]
+        return known, list(origin), list(direction)
+
+    def _mock_section_boxes(
+        self, include: list[str] | None
+    ) -> tuple[str, dict[str, list[float]]] | str:
+        """The frame and each body's (part) or component's (assembly) box, mm; or the refusal."""
+        from .solidworks.clearance import transform_box
+
+        model = self._current_model
+        if model.type == "Part":
+            store = self._mock_bodies()
+            missing = self._mock_missing(list(include or ()))
+            if missing is not None:
+                return str(missing.error)
+            names = list(include or store)
+            return "part", {name: list(store[name]["box"]) for name in names}
+        absent = [n for n in include or () if n not in self._components]
+        if absent:
+            return (
+                f"Component(s) not found: {', '.join(absent)}. The assembly's part "
+                f"components: {', '.join(self._components) or 'none'}."
+            )
+        boxes = {}
+        for name in include or self._components:
+            box = self.component_boxes_mm.get(name, self._DEFAULT_COMPONENT_BOX_MM)
+            if box is not None:
+                boxes[name] = transform_box(list(box), *self._mock_placement(name))
+        return "assembly", boxes
+
+    async def cross_section(
+        self,
+        plane: str | None = None,
+        point_mm: list[float] | None = None,
+        normal: list[float] | None = None,
+        axis: list[float] | None = None,
+        axis_point_mm: list[float] | None = None,
+        include: list[str] | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock a section: each body (or placed component) is its box, cut exactly.
+
+        Only the default planes are known by name; a mock box has no holes,
+        so every region is one outline of straight edges.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks.cross_section import Outline, Region, section_reply
+        from .solidworks.section_geometry import Axis, Plane, box_section
+
+        def refused(error: str) -> AdapterResult[dict[str, Any]]:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=error)
+
+        model = self._current_model
+        if model is None:
+            return refused("No active model")
+        if model.type not in ("Part", "Assembly"):
+            return refused(
+                "cross_section needs an active part or assembly document (active "
+                f"document is {model.type.lower()})."
+            )
+        if include and len(set(include)) != len(include):
+            return self._mock_invalid("include names one twice.")
+        chosen = self._mock_plane(plane, point_mm, normal)
+        if isinstance(chosen, str):
+            return refused(chosen)
+        name, origin, direction = chosen
+        found = self._mock_section_boxes(include)
+        if isinstance(found, str):
+            return refused(found)
+        frame, boxes = found
+        if not boxes:
+            return refused(f"The {frame} has no solid body to cut.")
+        await asyncio.sleep(self._delays["model_operation"])
+        flat = Plane.through(origin, direction)
+        regions = [
+            Region(body, None, [Outline(True, pieces)])
+            for body, box in boxes.items()
+            if (pieces := box_section(box, flat))
+        ]
+        line_of = (
+            None
+            if axis is None
+            else Axis.through(list(axis_point_mm or (0.0, 0.0, 0.0)), axis)
+        )
+        info = {
+            "name": name,
+            "origin_mm": [round(v, 6) + 0.0 for v in origin],
+            "normal": [round(v, 9) + 0.0 for v in direction],
+        }
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data=section_reply(info, flat, line_of, regions, frame, len(boxes)),
             execution_time=self._delays["model_operation"],
         )
 
@@ -6336,24 +7066,40 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
         )
 
     async def suppress_feature(
-        self, name: str, suppress: bool = True
+        self,
+        name: str,
+        suppress: bool = True,
+        configurations: str | list[str] | None = None,
     ) -> AdapterResult[dict[str, Any]]:
-        """Mock suppressing or unsuppressing a named feature.
+        """Mock suppressing or unsuppressing a named feature, mate or component.
 
         Args:
-            name (str): Feature name.
+            name (str): Feature, mate (``add_mate``'s ``name``) or component.
             suppress (bool): True to suppress, False to unsuppress.
+            configurations: Change it only there (``"this"``, ``"all"`` or
+                names); a component, or this, replies as the real adapter's
+                ``configurations.suppress_feature`` does.
 
         Returns:
             AdapterResult[dict[str, Any]]: The result produced by the operation.
         """
         await asyncio.sleep(self._delays["model_operation"])
 
-        known = any(f.name == name for f in self._features.values())
+        component = (
+            getattr(self._current_model, "type", None) == "Assembly"
+            and name in self._components
+        )
+        known = (
+            component
+            or any(f.name == name for f in self._features.values())
+            or any(m.get("name") == name for m in self._mates)
+        )
         if not known:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR, error=f"Feature not found: {name}"
             )
+        if component or configurations is not None:
+            return self._mock_suppress_in(name, suppress, configurations, component)
 
         was = name in self._suppressed_features
         if suppress:
@@ -6369,6 +7115,45 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
                 "requested": suppress,
                 "suppressed": bool(suppress),
                 "was_suppressed": was,
+            },
+            execution_time=self._delays["model_operation"],
+        )
+
+    def _mock_suppress_in(
+        self, name: str, suppress: bool, configurations: Any, component: bool
+    ) -> AdapterResult[dict[str, Any]]:
+        """Suppress ``name`` in the configurations ``configurations`` reaches."""
+        record = cast(dict[str, Any], self._mock_configs())
+        reached = self._mock_reached(configurations, record)
+        if isinstance(reached, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=reached)
+        active = self._mock_active()
+        was = name in self._suppressed_features
+        states: dict[str, bool | None] = {}
+        for config in reached:
+            held = (
+                self._suppressed_features
+                if config == active
+                else record["suppressed"].setdefault(
+                    config, set(self._suppressed_features)
+                )
+            )
+            if suppress:
+                held.add(name)
+            else:
+                held.discard(name)
+            states[config] = name in held
+        self._operation_count += 1
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={
+                "feature": name,
+                "kind": "component" if component else "feature",
+                "requested": suppress,
+                "suppressed": states.get(active),
+                "was_suppressed": was if active in states else None,
+                "configurations": list(reached),
+                "by_configuration": states,
             },
             execution_time=self._delays["model_operation"],
         )
@@ -6641,6 +7426,308 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             data={"visible": bool(visible), "components": done},
         )
 
+    # ---- appearance and replacing components -------------------------------------
+
+    def _mock_doc_type(self) -> int | None:
+        """``swDocumentTypes_e`` of the active mock document; None without one."""
+        kind = getattr(self._current_model, "type", None)
+        return {"Part": 1, "Assembly": 2, "Drawing": 3}.get(str(kind)) if kind else 0
+
+    def _mock_appearance_target(
+        self, component: str | None, body: str | None
+    ) -> tuple[tuple[str, str, str], tuple[str, str, str] | None] | str:
+        """The appearance key the scope names and the one it falls back to, or an error."""
+        doc = self._mock_doc_key()
+        if component:
+            if component not in self._components:
+                return (
+                    f"Component(s) not found: {component}. The assembly holds: "
+                    f"{', '.join(self._components) or 'nothing'} (list_components "
+                    "names them)."
+                )
+            part = self._component_files.get(component, "")
+            return (doc, "component", component), (part, "part", "")
+        if body:
+            missing = self._mock_missing([body])
+            if missing is not None:
+                return str(missing.error)
+            return (doc, "body", body), (doc, "part", "")
+        return (doc, "part", ""), None
+
+    def _mock_shown(
+        self, key: tuple[str, str, str], fallback: tuple[str, str, str] | None
+    ) -> tuple[list[float], str]:
+        """What a mock part, body or component shows, and its ``source``."""
+        from .solidworks import appearance
+
+        if key in self._appearances:
+            return list(self._appearances[key]), "own"
+        if key[1] == "part":
+            return list(appearance.DEFAULT_VALUES), "own"
+        if fallback is not None and fallback in self._appearances:
+            return list(self._appearances[fallback]), "part"
+        if key[1] == "body":
+            # The active part always has a colour of its own, grey to start.
+            return list(appearance.DEFAULT_VALUES), "part"
+        return list(appearance.DEFAULT_VALUES), "default"
+
+    async def get_appearance(
+        self, component: str | None = None, body: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock reading a colour from the table ``set_appearance`` keeps.
+
+        Args:
+            component (str | None): A component of the active assembly.
+            body (str | None): A body of the active part.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks import appearance
+
+        if self._current_model is None:
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR, error="No active model"
+            )
+        problem = appearance.scope_problem(
+            "get_appearance",
+            self._mock_doc_type(),
+            component,
+            body,
+            needs_component=False,
+        )
+        if problem:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=problem)
+        if self._mock_doc_type() == 2 and not component:
+            rows = []
+            for name in self._components:
+                values, source = self._mock_shown(
+                    (self._mock_doc_key(), "component", name),
+                    (self._component_files.get(name, ""), "part", ""),
+                )
+                rows.append(
+                    {"name": name, **appearance.brief(values), "source": source}
+                )
+            return AdapterResult(
+                status=AdapterResultStatus.SUCCESS,
+                data={"scope": "components", "components": rows},
+            )
+        target = self._mock_appearance_target(component, body)
+        if isinstance(target, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=target)
+        key, fallback = target
+        values, source = self._mock_shown(key, fallback)
+        data: dict[str, Any] = {"scope": key[1]}
+        if key[2]:
+            data[key[1]] = key[2]
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={**data, **appearance.describe(values), "source": source},
+        )
+
+    async def set_appearance(
+        self,
+        rgb: list[int] | None = None,
+        transparency: float | None = None,
+        preset: str | None = None,
+        component: str | None = None,
+        body: str | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock colouring a part, body or component: the same merge, kept at 1/255 steps.
+
+        Args:
+            rgb (list[int] | None): The colour, 0-255.
+            transparency (float | None): 0 solid to 1 clear.
+            preset (str | None): A ready look.
+            component (str | None): A component of the active assembly.
+            body (str | None): A body of the active part.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from .solidworks import appearance
+
+        problem = appearance.request_problem(rgb, transparency, preset)
+        if problem is None and self._current_model is None:
+            problem = "No active model"
+        if problem is None:
+            problem = appearance.scope_problem(
+                "set_appearance",
+                self._mock_doc_type(),
+                component,
+                body,
+                needs_component=True,
+            )
+        if problem:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=problem)
+        target = self._mock_appearance_target(component, body)
+        if isinstance(target, str):
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=target)
+        key, fallback = target
+        current, source = self._mock_shown(key, fallback)
+        wanted = appearance.merged(current, preset, rgb, transparency)
+        wanted[0:3] = [round(v * 255) / 255.0 for v in wanted[0:3]]
+        self._appearances[key] = wanted
+        data: dict[str, Any] = {"scope": key[1]}
+        if key[2]:
+            data[key[1]] = key[2]
+        method = {
+            "part": "IModelDoc2.MaterialPropertyValues",
+            "body": "IBody2.MaterialPropertyValues2",
+            "component": "IComponent2.SetMaterialPropertyValues2",
+        }[key[1]]
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={
+                **data,
+                **appearance.describe(wanted),
+                "source": "own",
+                "before": {**appearance.brief(current), "source": source},
+                "method": method,
+            },
+        )
+
+    def _mock_mate_states(self) -> tuple[list[Any], list[Any]]:
+        """The injected mate errors, as the mate states before and after a replace."""
+        from .solidworks.component_replace import MateState
+
+        before, after = [], []
+        for entry in self.injected_mate_errors:
+            state = MateState(
+                name=str(entry.get("mate", "")),
+                type=str(entry.get("type", "MateCoincident")),
+                code=int(entry.get("code", 43)),
+            )
+            after.append(state)
+            before.append(
+                state if entry.get("before") else MateState(state.name, state.type)
+            )
+        return before, after
+
+    async def replace_component(
+        self,
+        component: str,
+        file_path: str,
+        configuration: str | None = None,
+        all_instances: bool = False,
+        reattach_mates: bool = True,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Mock replacing a component: its file and name change, its place and state stay.
+
+        The new name is ``<file stem>-<n>``; ``all_instances`` swaps every
+        component of the old file. A path holding ``__refuse__`` is refused
+        as SolidWorks refusing; ``injected_mate_errors`` are the mates in
+        error afterwards.
+
+        Args:
+            component (str): Instance name.
+            file_path (str): The file that takes its place; it must exist.
+            configuration (str | None): The new file's configuration.
+            all_instances (bool): Replace every instance of the old file.
+            reattach_mates (bool): Reattach its mates (the mock keeps them).
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The real adapter's reply shape.
+        """
+        from pathlib import Path
+
+        from .solidworks import component_replace as cr
+
+        def refused(error: str) -> AdapterResult[dict[str, Any]]:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=error)
+
+        problem = cr.request_problem(component, file_path)
+        if problem:
+            return refused(problem)
+        if getattr(self._current_model, "type", None) != "Assembly":
+            return refused("replace_component requires an assembly document")
+        path = os.path.abspath(file_path.strip())
+        if not os.path.isfile(path):
+            return refused(f"Component file not found: {file_path}")
+        name = component.strip()
+        if name not in self._components:
+            return refused(
+                f"Component(s) not found: {name}. The assembly holds: "
+                f"{', '.join(self._components) or 'nothing'} (list_components "
+                "names them)."
+            )
+        old_path = self._component_files.get(name, "")
+        if cr.same_path(old_path, path):
+            return refused(
+                f"Invalid request: {name} already uses {os.path.basename(path)}; "
+                "give another file."
+            )
+        if "__refuse__" in path:
+            return refused(
+                f"SolidWorks did not replace {name} with {os.path.basename(path)} "
+                f"(ReplaceComponents2 returned False); the assembly holds: "
+                f"{', '.join(self._components)}."
+            )
+        targets = (
+            [
+                n
+                for n in self._components
+                if cr.same_path(self._component_files.get(n, ""), old_path)
+            ]
+            if all_instances and old_path
+            else [name]
+        )
+        stem = Path(path).stem
+        renamed: dict[str, str] = {}
+        for old in targets:
+            number = 1
+            while (
+                f"{stem}-{number}" in self._components
+                or f"{stem}-{number}" in renamed.values()
+            ):
+                number += 1
+            renamed[old] = f"{stem}-{number}"
+        self._components = [renamed.get(n, n) for n in self._components]
+        for old, new in renamed.items():
+            self._component_files.pop(old, None)
+            self._component_files[new] = path
+            for table in (
+                self._component_states,
+                self._component_transforms,
+                self._component_visibility,
+            ):
+                if old in table:
+                    table[new] = table.pop(old)  # type: ignore[index]
+            self._appearances.pop((self._mock_doc_key(), "component", old), None)
+        for mate in self._mates:
+            mate["components"] = [renamed.get(n, n) for n in mate.get("components", [])]
+        before, after = self._mock_mate_states()
+        described = []
+        for new in renamed.values():
+            held = self._component_transforms.get(new)
+            state = self._component_states.get(new, {})
+            described.append(
+                {
+                    "name": new,
+                    "file_path": path,
+                    "configuration": configuration or "Default",
+                    "placement": (
+                        {**held, "fixed": bool(state.get("fixed"))} if held else None
+                    ),
+                    "bounding_box_mm": None,
+                }
+            )
+        mates = len(self._mates)
+        return AdapterResult(
+            status=AdapterResultStatus.SUCCESS,
+            data={
+                "replaced": list(renamed),
+                "component": described[0],
+                "new_components": list(renamed.values()),
+                "bounding_box_before_mm": None,
+                "mate_errors": cr.mate_errors(before, after),
+                "mates_removed": [],
+                "mates": {"before": mates, "after": mates},
+                "saved": False,
+                "note": cr.NOT_SAVED_NOTE,
+            },
+        )
+
     async def add_mate(
         self,
         component_a: str,
@@ -6700,13 +7787,29 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
 
         await asyncio.sleep(self._delays["model_operation"])
         self._operation_count += 1
+        # Named as SolidWorks names them: Distance1, Coincident2, ...
+        number = 1 + sum(1 for m in self._mates if m.get("mate_type") == mate_type)
+        mate_name = f"{mate_type.capitalize()}{number}"
         self._mates.append(
-            {"mate_type": mate_type, "components": [component_a, component_b]}
+            {
+                "mate_type": mate_type,
+                "components": [component_a, component_b],
+                "name": mate_name,
+            }
         )
+        named: dict[str, Any] = {"name": mate_name}
+        if mate_type in ("distance", "angle"):
+            # Its value, as set_dimension takes it (per configuration too).
+            named["dimension"] = f"D1@{mate_name}"
+            value = distance if mate_type == "distance" else angle
+            self._dimensions[named["dimension"]] = value
+            if mate_type == "angle":
+                self._dimension_kinds[named["dimension"]] = ("deg", "angle")
 
         return AdapterResult(
             status=AdapterResultStatus.SUCCESS,
             data={
+                **named,
                 "mate_type": mate_type,
                 "alignment": alignment,
                 "components": [component_a, component_b],
@@ -7884,6 +8987,57 @@ class MockSolidWorksAdapter(SolidWorksAdapter):
             )
         except ValueError as exc:
             return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
+        return AdapterResult(status=AdapterResultStatus.SUCCESS, data=data)
+
+    async def create_helix(self, params: Any) -> AdapterResult[dict[str, Any]]:
+        """Mock a helix: the live checks, a base sketch and a Helix feature, no curve.
+
+        The mock has no geometry, so the ends and the hand read from the curve
+        are None, as the live adapter leaves them when it can't read them.
+        """
+        from .solidworks import helix
+
+        guard = self._mock_doc_error({"Part"}, "create_helix")
+        if guard is not None:
+            return guard
+        try:
+            numbers = helix.check_helix(params)
+        except ValueError as exc:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
+        opened = await self.create_sketch(params.plane)
+        if not opened.is_success:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=opened.error)
+        sketch = str((opened.data or {}).get("name"))
+        await self.exit_sketch()
+        count = sum(1 for f in self._features.values() if f.type == helix.HELIX_TYPE)
+        name = self._mock_add_named_feature(
+            f"Helix/Spiral{count + 1}", helix.HELIX_TYPE, sketch_name=sketch
+        )
+        clockwise = (
+            bool(params.clockwise)
+            if params.hand is None
+            else helix.clockwise_for(params.hand, params.reverse_direction)
+        )
+        data: dict[str, Any] = {
+            "name": name,
+            "sketch": sketch,
+            "plane": (opened.metadata or {}).get("plane") or params.plane,
+            **numbers,
+            "diameter_mm": float(params.diameter_mm),
+            "start_angle_deg": float(params.start_angle_deg),
+            "clockwise": clockwise,
+            "reverse_direction": bool(params.reverse_direction),
+            "taper_angle_deg": float(params.taper_angle_deg),
+            "axis": helix.axis_of(
+                (opened.metadata or {}).get("axes"), params.center_mm
+            ),
+            "start_mm": None,
+            "end_mm": None,
+            "hand": None,
+        }
+        if numbers["kind"] == "variable":
+            data["regions"] = [list(row) for row in params.regions]
+            data["first_pitch_mm"] = float(params.first_pitch_mm)
         return AdapterResult(status=AdapterResultStatus.SUCCESS, data=data)
 
     async def create_hole_wizard_hole(

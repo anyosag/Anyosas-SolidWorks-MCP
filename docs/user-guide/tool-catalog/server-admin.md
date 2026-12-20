@@ -4,7 +4,7 @@ Tools in the server_admin category.
 
 > **Prerequisite:** SolidWorks running
 
-**Total tools in this category: 4**
+**Total tools in this category: 5**
 
 ---
 
@@ -90,6 +90,20 @@ Give the full input schema of one or more tools, with each field's whole descrip
 {
   "tools": []
 }
+```
+
+---
+
+### `server_info`
+
+Say which version and git commit this MCP server runs.
+
+**Prerequisite:** SolidWorks running
+
+**Sample call:**
+
+```json
+{}
 ```
 
 ---

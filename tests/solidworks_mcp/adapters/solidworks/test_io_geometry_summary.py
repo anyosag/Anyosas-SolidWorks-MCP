@@ -11,6 +11,7 @@ from solidworks_mcp.adapters.pywin32_adapter import PyWin32Adapter
 from solidworks_mcp.adapters.solidworks.io import (
     _box_from_metres,
     _byref_double,
+    model_size_mm,
 )
 
 
@@ -394,6 +395,29 @@ async def test_drawing_is_an_error(monkeypatch) -> None:
 
     assert result.is_error
     assert "needs an active part or assembly" in (result.error or "")
+
+
+@pytest.mark.parametrize(
+    ("doc_type", "box_attribute"), [(1, "part_box"), (2, "assembly_box")]
+)
+def test_model_size_reads_one_box(monkeypatch, doc_type, box_attribute) -> None:
+    adapter = _build_adapter(monkeypatch)
+    model = _Model(doc_type)
+    setattr(model, box_attribute, (0.0, 0.0, 0.0, 0.1, 0.08, 0.012))
+
+    size = model_size_mm(adapter, model)
+
+    assert size == pytest.approx([100.0, 80.0, 12.0])
+    assert model.forbidden == []
+
+
+def test_model_size_of_a_drawing_or_an_unread_box_is_none(monkeypatch) -> None:
+    adapter = _build_adapter(monkeypatch)
+    part = _Model(1)
+    part.part_box = None
+
+    assert model_size_mm(adapter, _Model(3)) is None
+    assert model_size_mm(adapter, part) is None
 
 
 def test_box_from_metres_rejects_non_boxes() -> None:

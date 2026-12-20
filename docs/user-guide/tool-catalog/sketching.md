@@ -4,7 +4,7 @@ Build 2-D sketch geometry (lines, circles, arcs, splines, polygons) and apply ge
 
 > **Prerequisite:** An active part document with an active sketch edit session.
 
-**Total tools in this category: 25**
+**Total tools in this category: 26**
 
 ---
 
@@ -211,6 +211,35 @@ Draw whole outlines of lines and arcs in the open sketch in one call, in mm.
 ```json
 {
   "outlines": []
+}
+```
+
+---
+
+### `add_sketch_geometry`
+
+Draw many circles, lines, rectangles and centrelines in the open sketch in one call, as rows of numbers in mm.
+
+**Prerequisite:** SolidWorks running
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `circles` | `List[CircleRow]` | ✅ | `` | Circles as [x, y, r]: centre and radius, mm |
+| `lines` | `List[TwoPointRow]` | ✅ | `` | Lines as [x1, y1, x2, y2]: start and end, mm |
+| `rectangles` | `List[TwoPointRow]` | ✅ | `` | Rectangles as [x1, y1, x2, y2]: two opposite corners, mm |
+| `centerlines` | `List[TwoPointRow]` | ✅ | `` | Centrelines as [x1, y1, x2, y2]: start and end, mm |
+| `construction` | `bool` | — | `False` | Draw the circles, lines and rectangles as construction geometry |
+
+**Sample call:**
+
+```json
+{
+  "circles": [],
+  "lines": [],
+  "rectangles": [],
+  "centerlines": []
 }
 ```
 
@@ -433,7 +462,7 @@ Draw an ellipse in the open sketch from its centre and axis lengths, in mm.
 
 ### `add_sketch_constraint`
 
-Add a geometric relation between sketch entities: horizontal, vertical, parallel, perpendicular, tangent, coincident, concentric, equal, symmetric, collinear or fix.
+Add a geometric relation between sketch entities: horizontal, vertical, parallel, perpendicular, tangent, coincident, concentric, midpoint, equal, symmetric, collinear or fix.
 
 **Prerequisite:** Active sketch edit mode with named entities
 
@@ -444,7 +473,7 @@ Add a geometric relation between sketch entities: horizontal, vertical, parallel
 | `entity1` | `str` | ✅ | `` | First entity: an id from the add_* tools or edit_sketch, 'Origin', or a point of an entity: '<id>.center', '<id>.start', '<id>.end' |
 | `entity2` | `str?` | — | `None` | Second entity, named the same way, when the relation takes two |
 | `entity3` | `str?` | — | `None` | Third entity ID. Required for 'symmetric' (the centerline of symmetry); must be null for all other relations. |
-| `relation_type` | `str` | ✅ | `` | Relation type (parallel, perpendicular, tangent, coincident, etc.) |
+| `relation_type` | `RelationType` | ✅ | `` | The relation, by what it ties. 'horizontal' / 'vertical': a line. 'parallel', 'perpendicular', 'collinear': two lines. 'equal': two lines, or two arcs or circles. 'tangent': an arc or circle and a line or another arc. 'coincident': a point and a point, line or arc (a circle ties its centre). 'concentric': two arcs or circles. 'midpoint': a point and the line it sits at the middle of (a circle ties its centre). 'symmetric': two entities about entity3, a centreline. 'fix': one entity. |
 
 **Sample call:**
 

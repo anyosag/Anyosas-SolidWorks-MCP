@@ -6,7 +6,7 @@ changes. The findings were then implemented on the same branch; see
 [What was implemented](#what-was-implemented) for what changed, the switches
 that turn each change off, and what still needs a live check.
 
-- **Date:** 2026-11-10, on `main` at v2.0.0 (`f84e60f`).
+- **Date:** 2026-11-10, on `main` at v1.6.0 (`f84e60f`; published as 2.0.0, renumbered 2026-12-19).
 - **Machine:** Windows 11, SOLIDWORKS 2026 SP4.1 Student installed, Python
   3.13.18 in a `uv` environment.
 - **Not driven:** live SolidWorks. Every number below is either **measured**
@@ -477,7 +477,7 @@ using it, scratch documents only. **Measured.**
 **The plate over stdio.** A client script spawned the server, sent
 `initialize` and `notifications/initialized`, waited 2 s for an agent's first
 turn, then drove the plate build with a 1.5 s agent turn between calls. The
-`main` run used `main` (v2.0.0) on the same virtualenv. All three runs built
+`main` run used `main` (v1.6.0) on the same virtualenv. All three runs built
 the same geometry (volume +60,000 mm³, then −785.4 mm³). `add_fillet` failed
 the same way in all three (`FeatureFillet3` added no feature after
 `select_face_edges` with `side: top`, `edge_type: linear`), an existing
@@ -508,7 +508,7 @@ the 8 calls `execute_workflow` saves are worth a further 24–48 s.
 | 3a: `ActiveDoc` against the flagged `currentModel` | recognised as the same object; `get_model_info` kept the flagged model |
 | L4: mass after `set_dimension` 10 → 20 mm | 60,000 → 120,000 mm³ with `EditRebuild3`, the same after `ForceRebuild3` (0.17 s each on this small part) |
 | Pacing soak (L3), `tests/live/test_live_sw_regression.py` in gap mode at the production pauses (0.25 s / 1.0 s) | No crash. First pass: 45 passed before `-x` stopped at the failure below (3.5 min). Second full pass with it deselected: 56 passed, 2 skipped (no local test assembly), 5.6 min. No memo-mismatch warnings. |
-| `test_list_features_assembly_resolves_real_components_and_subassembly` | Fails ("sub-assembly recursion did not surface nested parts"), identically on `main` v2.0.0 and with the memo off: an existing failure. |
+| `test_list_features_assembly_resolves_real_components_and_subassembly` | Fails ("sub-assembly recursion did not surface nested parts"), identically on `main` v1.6.0 and with the memo off: an existing failure. |
 
 **A memo fault the live check found, and its fix.** A document's dispatch
 resolves a name that both `IModelDoc2` and the document's own interface

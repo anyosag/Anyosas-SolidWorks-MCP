@@ -227,10 +227,21 @@ def component_paths(adapter: Any, assembly: Any) -> list[str]:
 
 
 def _references(adapter: Any, path: str) -> list[str]:
-    from .references import dependencies
+    """The files ``path`` references, down through its sub-assemblies.
 
-    pairs = adapter._attempt(lambda: dependencies(adapter, path, True)) or []
-    return [p for _name, p in pairs]
+    Read a document at a time (``references.walk_references``), never
+    looking at a file on a network host that doesn't answer, nor reading one
+    from such a host: ``GetDocumentDependencies2`` with ``traverse`` on would
+    open each referenced file and wait on it (GlauCO session, 2026-12-19).
+    """
+    from .references import reachable_file, walk_references
+
+    def walk() -> list[str]:
+        reachable_file(path)
+        walked = walk_references(adapter, path, lambda p: p.lower().endswith(".sldasm"))
+        return [p for _name, p, _parent in walked["references"]]
+
+    return adapter._attempt(walk) or []
 
 
 def mark_users(adapter: Any, documents: list[LoadedDocument]) -> None:
@@ -272,22 +283,73 @@ def list_loaded(adapter: Any) -> dict[str, Any]:
     }
 
 
-def close_leftovers(adapter: Any) -> dict[str, Any]:
+def used_paths(adapter: Any, document: Any) -> list[str]:
+    """The files an assembly holds as components, at every level, once each.
+
+    Read before the assembly closes, so :func:`close_leftovers` can close
+    them after it: ``component_paths``, from the components in memory. A
+    part or drawing gives none.
+    """
+    if describe(adapter, document).type != DOC_ASSEMBLY:
+        return []
+    return list(dict.fromkeys(component_paths(adapter, document)))
+
+
+def _unused(candidates: list[LoadedDocument]) -> list[LoadedDocument]:
+    """The candidates no document outside them uses, as a fixed point.
+
+    A part the closed assembly held can be used by another part it held (a
+    derived part): closing both is right. One that an open document outside
+    the candidates uses stays, and so do the ones only it uses.
+    """
+    kept = list(candidates)
+    while True:
+        titles = {d.title for d in kept}
+        free = [d for d in kept if all(user in titles for user in d.used_by)]
+        if len(free) == len(kept):
+            return kept
+        kept = free
+
+
+def close_leftovers(adapter: Any, released: list[str] | None = None) -> dict[str, Any]:
     """Close the leftovers that have no unsaved changes, and check they went.
+
+    A leftover is a document loaded with no window, not active, that no
+    document with a window uses. ``released`` adds the files a just-closed
+    assembly held (:func:`used_paths`), whatever their window: SolidWorks
+    gives a part its own window once it is opened or activated by itself,
+    and three such parts stayed open after their assembly closed, its
+    ``close_leftovers`` closing none (GlauCO session, 2026-12-19). Either
+    kind stays when an open document that isn't closed here uses it.
+
+    Args:
+        adapter: A connected adapter, on the COM thread.
+        released: Paths of the documents the closed assembly held.
 
     Returns:
         dict[str, Any]: ``closed`` (no longer loaded; with ``lock_file``, the
         lock file still there or ``None``), ``still_loaded`` (SolidWorks kept
-        them: something it has loaded still uses them in memory), and
+        them: something it has loaded still uses them in memory),
         ``kept_modified`` (unsaved changes, so not closed: save or close them
-        yourself).
+        yourself) and ``in_use`` (released documents another open document
+        uses, with ``used_by``).
     """
     documents = loaded_documents(adapter)
     mark_users(adapter, documents)
     active = active_key(adapter)
-    leftovers = [d for d in documents if d.leftover(active)]
-    kept = [d for d in leftovers if d.modified is not False]
-    tried = [d for d in leftovers if d.modified is False]
+    freed = {normalize(path) for path in released or [] if path}
+    candidates = [
+        d
+        for d in documents
+        if d.key in freed or (d.visible is False and d.key != active)
+    ]
+    kept = [d for d in candidates if d.modified is not False]
+    tried = _unused([d for d in candidates if d.modified is False])
+    in_use = [
+        d
+        for d in candidates
+        if d.key in freed and d.modified is False and d not in tried
+    ]
     app = adapter.swApp
     for document in tried:
         name = close_name(adapter, document.title, document.path)
@@ -301,7 +363,15 @@ def close_leftovers(adapter: Any) -> dict[str, Any]:
             for d in closed
         ],
         "still_loaded": [{"title": d.title, "path": d.path} for d in remaining],
-        "kept_modified": [{"title": d.title, "path": d.path} for d in kept],
+        "kept_modified": [
+            {"title": d.title, "path": d.path}
+            for d in kept
+            if d.key in freed or not d.used_by
+        ],
+        "in_use": [
+            {"title": d.title, "path": d.path, "used_by": list(d.used_by)}
+            for d in in_use
+        ],
     }
 
 
@@ -395,8 +465,15 @@ class SolidWorksLoadedDocumentsMixin:
             ),
         )
 
-    async def close_leftover_documents(self) -> AdapterResult[dict[str, Any]]:
+    async def close_leftover_documents(
+        self, released: list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Close loaded documents with no window that no open document uses.
+
+        Args:
+            released: Paths a just-closed assembly held (``close_model``'s
+                ``metadata["used_documents"]``), closed too when unused and
+                unmodified, window or not.
 
         Returns:
             AdapterResult[dict[str, Any]]: See :func:`close_leftovers`.
@@ -409,7 +486,7 @@ class SolidWorksLoadedDocumentsMixin:
         return cast(
             AdapterResult[dict[str, Any]],
             adapter._handle_com_operation(
-                "close_leftover_documents", lambda: close_leftovers(adapter)
+                "close_leftover_documents", lambda: close_leftovers(adapter, released)
             ),
         )
 

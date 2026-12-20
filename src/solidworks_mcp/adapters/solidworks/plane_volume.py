@@ -267,6 +267,46 @@ def _extreme(adapter: Any, body: Any, direction: Sequence[float]) -> list[float]
     return [float(v) for v in values]
 
 
+def subtract(
+    adapter: Any, start: Any, bodies: Sequence[tuple[str, Any]], doing: str
+) -> list[Any]:
+    """The temporary pieces ``start`` leaves once every body is cut from it.
+
+    Each cut runs on copies (``Operations2`` consumes both), so ``start`` and
+    the bodies are kept. A piece whose box doesn't meet a body's isn't cut
+    by it.
+
+    Args:
+        adapter: A connected adapter.
+        start: A body (a temporary cube).
+        bodies: ``(name, body)``: what to cut from it.
+        doing: What ``limits.check`` reports between cuts.
+
+    Raises:
+        RuntimeError: A cut failed.
+    """
+    pieces = [temp_copy(adapter, start)]
+    for name, body in bodies:
+        body_box = _box_m(adapter, body)
+        kept = []
+        for piece in pieces:
+            limits.check(doing)
+            piece_box = _box_m(adapter, piece)
+            if piece_box and body_box and box_distance(piece_box, body_box) > 0:
+                kept.append(piece)
+                continue
+            cut, code, error = boolean(
+                adapter, temp_copy(adapter, piece), temp_copy(adapter, body), BODY_CUT
+            )
+            if error is not None:
+                raise RuntimeError(
+                    f"IBody2.Operations2 (cut) failed on {name}: {error}"
+                )
+            kept.extend(cut if cut or code != NO_INTERSECT else [piece])
+        pieces = kept
+    return pieces
+
+
 def enclosed_mm3(
     adapter: Any,
     cube: Any,
@@ -288,25 +328,9 @@ def enclosed_mm3(
     Raises:
         RuntimeError: A cut failed.
     """
-    pieces = [temp_copy(adapter, cube)]
-    for name, body in bodies:
-        body_box = _box_m(adapter, body)
-        kept = []
-        for piece in pieces:
-            limits.check("cutting the bodies from one side of the plane")
-            piece_box = _box_m(adapter, piece)
-            if piece_box and body_box and box_distance(piece_box, body_box) > 0:
-                kept.append(piece)
-                continue
-            cut, code, error = boolean(
-                adapter, temp_copy(adapter, piece), temp_copy(adapter, body), BODY_CUT
-            )
-            if error is not None:
-                raise RuntimeError(
-                    f"IBody2.Operations2 (cut) failed on {name}: {error}"
-                )
-            kept.extend(cut if cut or code != NO_INTERSECT else [piece])
-        pieces = kept
+    pieces = subtract(
+        adapter, cube, bodies, "cutting the bodies from one side of the plane"
+    )
     toward = [-side * float(v) for v in normal]
     total, count = 0.0, 0
     for piece in pieces:

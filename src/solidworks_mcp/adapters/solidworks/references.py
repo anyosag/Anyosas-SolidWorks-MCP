@@ -1,11 +1,13 @@
 """A file's references, read without opening it, and moving a file with them.
 
 * :func:`list_references`: ``ISldWorks.GetDocumentDependencies2(path,
-  traverse, False, False)`` gives ``[name, path, name, path, ...]`` for the
+  False, False, False)`` gives ``[name, path, name, path, ...]`` for the
   files a document references, as saved in it (the search flag off: the
-  search rules would also change SolidWorks' current folder). Each path is
-  checked on disk, and a missing one is looked for beside the referencing
-  file, where SolidWorks' search also looks.
+  search rules would also change SolidWorks' current folder); ``traverse``
+  reads each referenced file the same way in turn (:func:`walk_references`).
+  Each path is checked on disk, and a missing one is looked for beside the
+  referencing file, where SolidWorks' search also looks; a path on a network
+  host that doesn't answer (``utils.share_hosts``) is never looked at.
 * :func:`move_document`: ``ISldWorks.MoveDocument(source, destination,
   FromChildren, ToChildren, options)`` moves the file. Its children are the
   documents the *moved* file references (the API help), so it doesn't repoint
@@ -32,6 +34,7 @@ import shutil
 from collections.abc import Callable
 from typing import Any
 
+from ...utils import share_hosts
 from . import file_access, limits, saving
 from .com_utils import as_list
 from .com_utils import flag as _flag
@@ -80,22 +83,35 @@ def parse_dependencies(raw: Any) -> list[tuple[str, str]]:
     return pairs
 
 
-def describe_reference(name: str, path: str, referencing: str) -> dict[str, Any]:
+def describe_reference(
+    name: str, path: str, referencing: str, unreachable_host: str | None = None
+) -> dict[str, Any]:
     """One reference: its name, saved path, type, and whether the file is there.
+
+    Args:
+        name: The name SolidWorks gives it.
+        path: Its path, as saved in the referencing file.
+        referencing: The file that references it.
+        unreachable_host: The host ``path`` is on when that host didn't
+            answer (``share_hosts``): the file isn't looked at, as every look
+            would wait for Windows' network timeout.
 
     Returns:
         dict[str, Any]: ``name``, ``path``, ``type`` (part, assembly,
-        drawing or None), ``exists``; ``read_only`` when it exists, and
+        drawing or None), ``exists`` (None on a host that didn't answer, with
+        ``host_unreachable``); ``read_only`` when it exists, and
         ``found_beside`` (the same file name in the referencing file's
         folder, where SolidWorks would find it) when it doesn't.
     """
-    exists = os.path.isfile(path)
+    exists = None if unreachable_host else os.path.isfile(path)
     info: dict[str, Any] = {
         "name": name,
         "path": path,
         "type": DOCUMENT_TYPES.get(os.path.splitext(path)[1].lower()),
         "exists": exists,
     }
+    if unreachable_host:
+        info["host_unreachable"] = unreachable_host
     if exists:
         info["read_only"] = not os.access(path, os.W_OK)
         return info
@@ -405,8 +421,97 @@ def open_documents(adapter: Any) -> dict[str, bool]:
     return states
 
 
+#: The most references one walk reads.
+MAX_WALKED = 2000
+
+
+class HostUnreachable(RuntimeError):
+    """The file asked about is on a network host that didn't answer."""
+
+
+def reachable_file(path: str) -> None:
+    """Refuse a path on a host that doesn't answer, before any file call on it.
+
+    Raises:
+        HostUnreachable: ``host_unreachable``; nothing was read.
+    """
+    host = share_hosts.share_host(path)
+    if host and not share_hosts.check_hosts([host])[host]:
+        raise HostUnreachable(
+            f"{path} is on \\\\{host}, which didn't answer within "
+            f"{share_hosts.timeout():g} s, so nothing was read: every file call "
+            "there would wait for Windows' network timeout. Check the network "
+            "or VPN, or copy the file somewhere reachable."
+        )
+
+
+def walk_references(
+    adapter: Any, root: str, descend: Callable[[str], bool]
+) -> dict[str, Any]:
+    """The references saved in ``root`` and, level by level, in what it uses.
+
+    Each document is read with ``GetDocumentDependencies2`` without
+    traversing, so SolidWorks never opens a referenced file itself. The paths
+    each level names are checked with :mod:`share_hosts` before anything
+    looks at them: a file on a host that doesn't answer is neither looked at
+    nor read, so no call waits for the network. A referenced file is read in
+    turn when ``descend`` says so and it is there.
+
+    Args:
+        adapter: A connected adapter.
+        root: The document to start from (on a host that answers).
+        descend: Whether to read a referenced file's own references.
+
+    Returns:
+        dict[str, Any]: ``references`` (``(name, path, referenced_by)``, each
+        path once, in the order found), ``unreachable`` (path -> its host,
+        for those on hosts that didn't answer), ``unreadable`` (referenced
+        files SolidWorks couldn't read) and ``truncated`` (more than
+        :data:`MAX_WALKED`).
+    """
+    seen = {normalize(root)}
+    found: list[tuple[str, str, str]] = []
+    dead: dict[str, str] = {}
+    unreadable: list[str] = []
+    level = [root]
+    while level and len(found) < MAX_WALKED:
+        new: list[tuple[str, str, str]] = []
+        for parent in level:
+            limits.check(f"reading the references of {os.path.basename(parent)}")
+            if parent == root:
+                pairs = dependencies(adapter, parent, False)
+            else:
+                pairs = adapter._attempt(
+                    lambda p=parent: dependencies(adapter, p, False)
+                )
+                if pairs is None:
+                    unreadable.append(parent)
+                    continue
+            for name, path in pairs:
+                if normalize(path) not in seen and len(found) + len(new) < MAX_WALKED:
+                    seen.add(normalize(path))
+                    new.append((name, path, parent))
+        dead.update(share_hosts.unreachable([path for _n, path, _p in new]))
+        found += new
+        level = [
+            path
+            for _name, path, _parent in new
+            if path not in dead and descend(path) and os.path.isfile(path)
+        ]
+    return {
+        "references": found,
+        "unreachable": dead,
+        "unreadable": unreadable,
+        "truncated": len(found) >= MAX_WALKED,
+    }
+
+
 def list_references(adapter: Any, file_path: str, traverse: bool) -> dict[str, Any]:
     """A file's references, read without opening it.
+
+    The references are read one document at a time (:func:`walk_references`),
+    so a file on a network host that doesn't answer is never looked at: such
+    references stalled a GlauCO session's call about 220 s.
 
     Args:
         adapter: A connected adapter.
@@ -415,26 +520,41 @@ def list_references(adapter: Any, file_path: str, traverse: bool) -> dict[str, A
 
     Returns:
         dict[str, Any]: ``file``, ``traverse``, ``references`` (see
-        :func:`describe_reference`), ``count`` and ``missing`` (the paths not
-        on disk).
+        :func:`describe_reference`; with ``traverse``, ``referenced_by`` too),
+        ``count``, ``missing`` (the paths not on disk), ``unreachable`` (the
+        paths on hosts that didn't answer) and ``unreachable_hosts``; with
+        ``traverse``, ``unreadable`` and ``truncated`` when they happened.
 
     Raises:
         ValueError: Not a SolidWorks document.
         LookupError: No such file.
+        HostUnreachable: The file is on a host that didn't answer.
     """
     resolved = os.path.abspath(file_path)
+    reachable_file(resolved)
     check_document(resolved)
-    references = [
-        describe_reference(name, path, resolved)
-        for name, path in dependencies(adapter, resolved, traverse)
-    ]
-    return {
+    walked = walk_references(adapter, resolved, lambda _path: bool(traverse))
+    dead: dict[str, str] = walked["unreachable"]
+    references = []
+    for name, path, parent in walked["references"]:
+        info = describe_reference(name, path, parent, dead.get(path))
+        if traverse:
+            info["referenced_by"] = parent
+        references.append(info)
+    data: dict[str, Any] = {
         "file": resolved,
         "traverse": bool(traverse),
         "references": references,
         "count": len(references),
-        "missing": [r["path"] for r in references if not r["exists"]],
+        "missing": [r["path"] for r in references if r["exists"] is False],
+        "unreachable": [r["path"] for r in references if r["exists"] is None],
+        "unreachable_hosts": sorted(set(dead.values())),
     }
+    if walked["unreadable"]:
+        data["unreadable"] = walked["unreadable"]
+    if walked["truncated"]:
+        data["truncated"] = True
+    return data
 
 
 def _string_array(values: list[str]) -> Any:

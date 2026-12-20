@@ -4,6 +4,9 @@ Provides tools for creating and manipulating SolidWorks models, including parts,
 assemblies, drawings, and features like extrusions, revolves, etc.
 """
 
+import math
+import os
+import time
 from collections import Counter
 from typing import Annotated, Any, Literal
 
@@ -14,11 +17,18 @@ from ..adapters.base import (
     AdapterResult,
     AdapterResultStatus,
     ExtrusionParameters,
+    HelixParameters,
     LoftParameters,
     RevolveParameters,
     SolidWorksAdapter,
     SweepParameters,
+    configurations_kwargs,
 )
+from ..adapters.solidworks.appearance import PresetName, parse_color
+from ..adapters.solidworks.component_replace import (
+    request_problem as replace_request_problem,
+)
+from ..adapters.solidworks.configurations import read_scope
 from ..adapters.solidworks.cut_check import shortfall_warning
 from ..adapters.solidworks.edge_feature_check import warnings as edge_feature_warnings
 from ..adapters.solidworks.plane_frame import add, scale, two_points, unit, vector
@@ -46,10 +56,93 @@ from .tool_boundary import (
 # Input schemas using Python 3.14 built-in types
 
 
-def _with_units(value: Any, units: str) -> str:
-    """``12 mm``, ``180 deg`` or ``2 (count)`` for a reply message."""
+def _with_units(value: Any, units: str | None) -> str:
+    """``12 mm``, ``180 deg``, ``2 (count)`` or ``2.25`` (no unit) for a message."""
     shown = f"{value:g}" if isinstance(value, int | float) else str(value)
+    if units is None:
+        return shown
     return f"{shown} (count)" if units == "count" else f"{shown} {units}"
+
+
+def _per_configuration(values: dict[str, Any], units: str | None) -> str:
+    """``Rest 10 mm, Pressed 4 mm`` for a reply message (unreadable: "?")."""
+    return ", ".join(
+        f"{config} {'?' if value is None else _with_units(value, units)}"
+        for config, value in values.items()
+    )
+
+
+#: How a document opened when ``missing_references: "skip"`` skipped something.
+_SKIP_MODES = {
+    "large_design_review": (
+        "in Large Design Review, loading only the components whose files are there"
+    ),
+    "detailing": "in detailing mode, so its views show without their models",
+    "normal": "with SolidWorks' reference search off",
+}
+
+
+def _references_reply(found: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """``open_model``'s ``references`` and the warning they need, from the check.
+
+    Args:
+        found: The adapter's ``reference_check`` (``reference_check.check``,
+            with ``skipped`` when ``missing_references: "skip"`` acted).
+
+    Returns:
+        tuple[dict[str, Any], str | None]: ``checked`` and ``seconds``, the
+        non-empty ``missing``, ``unreachable`` (paths), ``unreachable_hosts``
+        and ``search_folders_unreachable``, and ``skipped`` (``mode`` and
+        ``not_loaded``); and a warning when anything is missing.
+    """
+    reply: dict[str, Any] = {
+        "checked": found.get("references", 0),
+        "seconds": found.get("seconds"),
+    }
+    for key in ("missing", "unreachable"):
+        if found.get(key):
+            reply[key] = [entry["path"] for entry in found[key]]
+    for key in ("unreachable_hosts", "search_folders_unreachable"):
+        if found.get(key):
+            reply[key] = found[key]
+    skipped = found.get("skipped")
+    if isinstance(skipped, dict):
+        reply["skipped"] = {
+            key: skipped[key]
+            for key in ("mode", "loaded", "selective_open", "not_loaded")
+            if key in skipped
+        }
+        not_loaded = skipped.get("not_loaded") or []
+        names = ", ".join(
+            str(e.get("component") or os.path.basename(str(e.get("path"))))
+            for e in not_loaded
+        )
+        how = _SKIP_MODES.get(str(skipped.get("mode")), str(skipped.get("mode")))
+        note = f"Opened {how}." + (f" Not loaded: {names}." if names else "")
+        if skipped.get("selective_open") is False:
+            note += (
+                " SolidWorks didn't load the components that are there "
+                "(SelectiveOpen returned False); the assembly is in Large "
+                "Design Review."
+            )
+        return reply, note
+    absent = len(reply.get("missing", [])) + len(reply.get("unreachable", []))
+    if not absent and not reply.get("search_folders_unreachable"):
+        return reply, None
+    note = (
+        f"{absent} referenced file(s) are not where this file says "
+        "(`references`); SolidWorks looked for them and loaded what it found."
+        if absent
+        else "SolidWorks searched folders on hosts that didn't answer."
+    )
+    return reply, note
+
+
+def _dimension_units(data: Any) -> str | None:
+    """A dimension reply's ``units``: None for a ``number`` (no unit), else mm by default."""
+    if _result_value(data, "kind") == "number":
+        return None
+    return str(_result_value(data, "units", default="mm"))
 
 
 def _result_value(data: Any, *keys: str, default: Any = None) -> Any:
@@ -276,6 +369,42 @@ def _add_warnings(reply: dict[str, Any], warnings: list[str]) -> dict[str, Any]:
     return reply
 
 
+#: How far apart the volume a spring's sweep added and its wire's may be.
+SPRING_VOLUME_SHARE = 0.02
+
+
+def _spring_warnings(
+    spring: dict[str, Any], helix: dict[str, Any], change: Any
+) -> list[str]:
+    """What ``create_spring``'s reply should say about the coil it built.
+
+    Args:
+        spring: The reply's ``spring``.
+        helix: The adapter's helix data (its ``warning``, if any).
+        change: The reply's ``measured_change``, or None.
+
+    Returns:
+        list[str]: A hand that came out wrong, and a sweep whose volume is not
+        the wire's (ground ends excepted: the cuts take some).
+    """
+    notes = [str(helix["warning"])] if helix.get("warning") else []
+    built = spring.get("hand_built")
+    if built is not None and built != spring["hand"]:
+        notes.append(f"SolidWorks built the coil {built}-handed, not {spring['hand']}.")
+    delta = change.get("volume_delta_mm3") if isinstance(change, dict) else None
+    wire = float(spring["wire_volume_mm3"])
+    if (
+        spring["ends"] != "closed_ground"
+        and isinstance(delta, int | float)
+        and abs(float(delta) - wire) > SPRING_VOLUME_SHARE * wire
+    ):
+        notes.append(
+            f"The sweep added {float(delta):g} mm³ but the wire is {wire:g} mm³: "
+            "check the coil (rebuild_model, verify_model)."
+        )
+    return notes
+
+
 def _with_closed(reply: dict[str, Any], result: Any) -> dict[str, Any]:
     """Add ``closed``, the documents a close took, warning when not just one.
 
@@ -328,6 +457,27 @@ def _left_out_warning(data: dict[str, Any]) -> str:
     return (
         f"Left out {'; '.join(parts)}: a pattern or mirror carries its own seeds, "
         "and SolidWorks refuses them listed beside it."
+    )
+
+
+def _rebuild_warning(data: dict[str, Any]) -> str:
+    """The warning for a pattern or mirror that built but that SolidWorks flags, or ``""``.
+
+    Args:
+        data: The adapter's pattern or mirror data; ``rebuild_issue`` is
+            there when ``IFeature.GetErrorCode2`` flagged the new feature
+            with a warning (an error fails the call).
+
+    Returns:
+        str: E.g. "SolidWorks flags CirPattern2 with a warning
+        (swFeatureErrorUnknown); rebuild_model describes it."
+    """
+    issue = data.get("rebuild_issue")
+    if not isinstance(issue, dict):
+        return ""
+    return (
+        f"SolidWorks flags {data.get('name') or 'the new feature'} with a "
+        f"warning ({issue.get('code_name')}); rebuild_model describes it."
     )
 
 
@@ -642,6 +792,8 @@ class OpenModelInput(BaseModel):
     Attributes:
         file_path (str): The file path value.
         read_only (bool): Open it so nothing can be saved over the file.
+        missing_references (str | None): What to do about references that
+            are missing or on hosts that don't answer.
     """
 
     file_path: str = Field(
@@ -653,6 +805,15 @@ class OpenModelInput(BaseModel):
             "Open it read-only, to look at the file without risking it: "
             "SolidWorks then saves nothing over it. A document already open "
             "for editing stays as it is"
+        ),
+    )
+    missing_references: Literal["skip", "search"] | None = Field(
+        default=None,
+        description=(
+            "'skip': open without missing references; 'search': wait for them. "
+            "Unset, an open that would wait on a dead network host is refused. "
+            "Skipping, an assembly loads the components that are there and a "
+            "drawing opens without its models"
         ),
     )
 
@@ -900,11 +1061,256 @@ class CreateSweepInput(BaseModel):
         twist_angle (float): The twist angle value.
     """
 
-    path: str = Field(description="Name or ID of the sweep path")
+    path: str = Field(
+        description="The path: a sketch, or a curve feature such as a helix from create_helix"
+    )
     twist_along_path: bool = Field(default=False, description="Twist along path")
     twist_angle: float = Field(default=0.0, description="Twist angle in degrees")
     merge_result: bool = Field(default=True, description="Merge with existing geometry")
+    circular_profile_diameter_mm: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Sweep a circle of this diameter, mm, centred on the path: no profile "
+            "sketch needed (a wire, a spring, a pipe)"
+        ),
+    )
     expect: _Expect = _expect_field()
+
+
+def _one_coil_diameter(outer: float | None, mean: float | None, wire: float) -> float:
+    """The mean coil diameter from the outer or the mean one, whichever was given.
+
+    Raises:
+        ValueError: Both or neither, or a coil with no hole in it.
+    """
+    if (outer is None) == (mean is None):
+        raise ValueError("give outer_diameter_mm or mean_diameter_mm, one of them")
+    coil = mean if mean is not None else float(outer or 0.0) - wire
+    if coil <= wire:
+        raise ValueError(
+            f"the outer diameter must be more than twice the wire ({2 * wire:g} mm); "
+            f"the mean diameter more than the wire ({wire:g} mm)"
+        )
+    return coil
+
+
+_PLANE_FOR_HELIX = (
+    "Plane of the base circle (Front, Top, Right or a part plane); axis = its normal"
+)
+_CENTER_ON_PLANE = "Circle centre [x, y] in the plane's sketch coordinates, mm"
+
+
+class CreateHelixInput(BaseModel):
+    """Input schema for a helix or spiral on a new circle sketch.
+
+    Attributes:
+        plane (str): The plane the base circle is drawn on.
+        center (list[float]): The circle's centre in sketch [x, y], mm.
+        diameter_mm (float): The circle's diameter, mm.
+        pitch_mm (float | None): Distance between turns, mm.
+        height_mm (float | None): Length along the axis, mm.
+        revolutions (float | None): Number of turns.
+        spiral (bool): A flat spiral instead of a helix.
+        start_angle_deg (float): Where on the circle it starts.
+        clockwise (bool): SolidWorks' Clockwise option.
+        reverse_direction (bool): Run against the plane's normal.
+        taper_angle_deg (float): Taper; positive widens it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    plane: str = Field(default="Top", description=_PLANE_FOR_HELIX)
+    center: list[float] = Field(
+        default_factory=lambda: [0.0, 0.0],
+        min_length=2,
+        max_length=2,
+        description=_CENTER_ON_PLANE,
+    )
+    diameter_mm: float = Field(
+        gt=0, description="Circle diameter, mm: the helix's (at its start if tapered)"
+    )
+    pitch_mm: float | None = Field(
+        default=None,
+        gt=0,
+        description="Distance between turns, mm; give two of pitch_mm, height_mm, revolutions",
+    )
+    height_mm: float | None = Field(
+        default=None, gt=0, description="Length along the axis, mm"
+    )
+    revolutions: float | None = Field(
+        default=None, gt=0, description="Number of turns; may be fractional"
+    )
+    spiral: bool = Field(
+        default=False, description="A flat spiral (pitch_mm, revolutions) instead"
+    )
+    start_angle_deg: float = Field(default=0.0, description="Start angle, degrees")
+    clockwise: bool = Field(default=False, description="SolidWorks' Clockwise option")
+    reverse_direction: bool = Field(
+        default=False, description="Run against the plane's normal"
+    )
+    taper_angle_deg: float = Field(
+        default=0.0,
+        ge=-89,
+        le=89,
+        description="Taper, degrees: positive widens it, negative narrows it",
+    )
+
+    def parameters(self) -> HelixParameters:
+        """The adapter's parameters."""
+        return HelixParameters(
+            plane=self.plane,
+            center_mm=list(self.center),
+            diameter_mm=self.diameter_mm,
+            pitch_mm=self.pitch_mm,
+            height_mm=self.height_mm,
+            revolutions=self.revolutions,
+            spiral=self.spiral,
+            start_angle_deg=self.start_angle_deg,
+            clockwise=self.clockwise,
+            reverse_direction=self.reverse_direction,
+            taper_angle_deg=self.taper_angle_deg,
+        )
+
+    def model_post_init(self, __context: Any) -> None:
+        """Refuse what the helix check refuses, before any step of a workflow runs."""
+        from ..adapters.solidworks.helix import check_helix
+
+        check_helix(self.parameters())
+
+
+_WIRE = "Wire diameter d, mm"
+_OUTER = "Outer coil diameter, mm; or mean_diameter_mm"
+_MEAN = "Mean coil diameter D (outer minus wire), mm"
+_ENDS = "closed: a dead coil at each end; closed_ground: also cut flat; plain: none"
+
+
+class CreateSpringInput(BaseModel):
+    """Input schema for a helical compression spring modeled as a swept wire.
+
+    Attributes:
+        wire_diameter_mm (float): Wire diameter, mm.
+        outer_diameter_mm (float | None): Outer coil diameter, mm.
+        mean_diameter_mm (float | None): Mean coil diameter, mm.
+        pitch_mm (float): The active coils' pitch, mm.
+        active_coils (float): Active coils.
+        ends (str): plain, closed or closed_ground.
+        hand (str): right or left.
+        plane (str): The plane the spring stands on, centred on its origin.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    wire_diameter_mm: float = Field(gt=0, description=_WIRE)
+    outer_diameter_mm: float | None = Field(default=None, gt=0, description=_OUTER)
+    mean_diameter_mm: float | None = Field(default=None, gt=0, description=_MEAN)
+    pitch_mm: float = Field(
+        gt=0, description="Active coils' pitch, centre to centre, mm; over the wire"
+    )
+    active_coils: float = Field(ge=1, le=200, description="Active coils N_a")
+    ends: Literal["plain", "closed", "closed_ground"] = Field(
+        default="closed", description=_ENDS
+    )
+    hand: Literal["right", "left"] = Field(default="right", description="Coil hand")
+    plane: str = Field(
+        default="Top",
+        description="Plane it stands on, at its origin; axis = its normal",
+    )
+    expect: _Expect = _expect_field()
+
+    @property
+    def mean(self) -> float:
+        """The mean coil diameter, mm."""
+        return _one_coil_diameter(
+            self.outer_diameter_mm, self.mean_diameter_mm, self.wire_diameter_mm
+        )
+
+    def model_post_init(self, __context: Any) -> None:
+        """One coil diameter; a pitch that leaves the active coils apart.
+
+        Raises:
+            ValueError: The reason.
+        """
+        _ = self.mean
+        if self.pitch_mm <= self.wire_diameter_mm:
+            raise ValueError(
+                f"pitch_mm {self.pitch_mm:g} must be more than the wire "
+                f"{self.wire_diameter_mm:g} mm, or the active coils overlap"
+            )
+
+
+class CalculateSpringInput(BaseModel):
+    """Input schema for the compression-spring calculator.
+
+    Attributes:
+        wire_diameter_mm (float): Wire diameter, mm.
+        outer_diameter_mm (float | None): Outer coil diameter, mm.
+        mean_diameter_mm (float | None): Mean coil diameter, mm.
+        active_coils (float): Active coils.
+        ends (str): plain, closed or closed_ground.
+        shear_modulus_gpa (float): The wire's shear modulus, GPa.
+        pitch_mm (float | None): The active coils' pitch, mm.
+        free_length_mm (float | None): Free length, mm.
+        deflection_mm (float | None): Working deflection, mm.
+        length_mm (float | None): Working (compressed) length, mm.
+        force_n (float | None): Working force, N.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    wire_diameter_mm: float = Field(gt=0, description=_WIRE)
+    outer_diameter_mm: float | None = Field(default=None, gt=0, description=_OUTER)
+    mean_diameter_mm: float | None = Field(default=None, gt=0, description=_MEAN)
+    active_coils: float = Field(gt=0, description="Active coils N_a")
+    ends: Literal["plain", "closed", "closed_ground"] = Field(
+        default="closed", description=_ENDS
+    )
+    shear_modulus_gpa: float = Field(
+        default=69.0,
+        gt=0,
+        description="Shear modulus G, GPa: 69 stainless 302, 79.3 music wire",
+    )
+    pitch_mm: float | None = Field(
+        default=None, gt=0, description="Active coils' pitch, mm; or free_length_mm"
+    )
+    free_length_mm: float | None = Field(
+        default=None, gt=0, description="Free length, mm"
+    )
+    deflection_mm: float | None = Field(
+        default=None, ge=0, description="Working deflection, mm"
+    )
+    length_mm: float | None = Field(
+        default=None, gt=0, description="Working (compressed) length, mm"
+    )
+    force_n: float | None = Field(default=None, ge=0, description="Working force, N")
+
+    @property
+    def mean(self) -> float:
+        """The mean coil diameter, mm."""
+        return _one_coil_diameter(
+            self.outer_diameter_mm, self.mean_diameter_mm, self.wire_diameter_mm
+        )
+
+    def design(self) -> dict[str, Any]:
+        """``spring_design.design`` for these inputs."""
+        from ..utils.spring_design import design
+
+        return design(
+            self.wire_diameter_mm,
+            self.mean,
+            self.active_coils,
+            self.ends,
+            self.shear_modulus_gpa,
+            pitch=self.pitch_mm,
+            length=self.free_length_mm,
+            deflection=self.deflection_mm,
+            working_length=self.length_mm,
+            force=self.force_n,
+        )
+
+    def model_post_init(self, __context: Any) -> None:
+        """Refuse what the calculator refuses (a pair given twice, no hole)."""
+        self.design()
 
 
 class CreateLoftInput(BaseModel):
@@ -936,6 +1342,7 @@ class GetDimensionInput(CompatInput):
     Attributes:
         dimension_name (str | None): The dimension name value.
         name (str | None): The name value.
+        configurations (list[str] | str | None): Also read it there.
     """
 
     name: str | None = Field(
@@ -943,6 +1350,13 @@ class GetDimensionInput(CompatInput):
         description="Dimension name (e.g., 'D1@Sketch1', 'D1@Boss-Extrude1')",
     )
     dimension_name: str | None = Field(default=None, description="Dimension name alias")
+    configurations: list[str] | str | None = Field(
+        default=None,
+        description=(
+            'Also read it in these configurations: "all" or names, e.g. '
+            '["Rest", "Pressed"]. Each value comes back in by_configuration'
+        ),
+    )
 
     def model_post_init(self, __context: Any) -> None:
         """Provide model post init support for the get dimension input.
@@ -954,12 +1368,13 @@ class GetDimensionInput(CompatInput):
             None: None.
 
         Raises:
-            ValueError: Name is required.
+            ValueError: Name is required, or ``configurations`` names nothing.
         """
         if self.name is None:
             self.name = self.dimension_name
         if not self.name:
             raise ValueError("name is required")
+        self.configurations = read_scope(self.configurations)
 
 
 class SetDimensionInput(CompatInput):
@@ -970,6 +1385,7 @@ class SetDimensionInput(CompatInput):
         name (str | None): The name value.
         units (str | None): The units value.
         value (float): The value value.
+        configurations (list[str] | str | None): Set it only there.
     """
 
     name: str | None = Field(
@@ -987,6 +1403,14 @@ class SetDimensionInput(CompatInput):
     units: str | None = Field(
         default=None, description="Not used; kept for old callers"
     )
+    configurations: list[str] | str | None = Field(
+        default=None,
+        description=(
+            'Configurations to set it in: "this", "all" or names, e.g. '
+            '["Pressed"]. Omit with one configuration; with several, say '
+            "which. by_configuration reads each back"
+        ),
+    )
 
     def model_post_init(self, __context: Any) -> None:
         """Provide model post init support for the set dimension input.
@@ -998,12 +1422,13 @@ class SetDimensionInput(CompatInput):
             None: None.
 
         Raises:
-            ValueError: Name is required.
+            ValueError: Name is required, or ``configurations`` names nothing.
         """
         if self.name is None:
             self.name = self.dimension_name
         if not self.name:
             raise ValueError("name is required")
+        self.configurations = read_scope(self.configurations)
 
 
 class SetUnitsInput(CompatInput):
@@ -1052,8 +1477,9 @@ class CloseModelInput(BaseModel):
         default=False,
         description=(
             "Also close documents SolidWorks still has loaded with no window that "
-            "no open document uses, such as parts left by an assembly that was "
-            "closed. Ones with unsaved changes stay open and are listed"
+            "no open document uses, and the closed assembly's parts even with a "
+            "window. Ones with unsaved changes, or used by another open "
+            "document, stay open and are listed"
         ),
     )
     keep_active: bool = Field(
@@ -1354,10 +1780,11 @@ class AddFilletInput(CompatInput):
     edge_names: list[str] = Field(
         default_factory=list,
         description=(
-            "Edges (or faces) to fillet. Accepts a topology name (e.g. "
-            "'Edge<1>'), a coordinate hint in metres ('x,y,z') to select the "
-            "nearest edge, or 'face:x,y,z' to select a whole face — which "
-            "fillets every edge bounding it in one call. Prefer 'face:' over "
+            "Edges or faces to fillet: 'Edge<1>', 'x,y,z' or 'face:x,y,z' in metres, "
+            "not mm. A topology name (e.g. 'Edge<1>'), a point in metres "
+            "('x,y,z', 0.05 for 50 mm) to select the nearest edge, or "
+            "'face:x,y,z' to select a whole face — which fillets every edge "
+            "bounding it in one call. Prefer 'face:' over "
             "a coordinate on an edge that sits exactly on a shared boundary "
             "between two faces (e.g. a hole rim flush with a flat face): the "
             "nearest-edge match there can silently resolve to a different, "
@@ -1415,10 +1842,11 @@ class AddChamferInput(CompatInput):
     edge_names: list[str] = Field(
         default_factory=list,
         description=(
-            "Edges (or faces) to chamfer. Accepts a topology name (e.g. "
-            "'Edge<1>'), a coordinate hint in metres ('x,y,z') to select the "
-            "nearest edge, or 'face:x,y,z' to select a whole face — which "
-            "chamfers every edge bounding it in one call. Prefer 'face:' over "
+            "Edges or faces to chamfer: 'Edge<1>', 'x,y,z' or 'face:x,y,z' in "
+            "metres, not mm. A topology name (e.g. 'Edge<1>'), a point in "
+            "metres ('x,y,z', 0.05 for 50 mm) to select the nearest edge, or "
+            "'face:x,y,z' to select a whole face — which chamfers every edge "
+            "bounding it in one call. Prefer 'face:' over "
             "a coordinate on an edge that sits exactly on a shared boundary "
             "between two faces (e.g. a hole rim flush with a flat face): the "
             "nearest-edge match there can silently resolve to a different, "
@@ -1534,17 +1962,32 @@ class DeleteFeatureInput(CompatInput):
 
 
 class SuppressFeatureInput(CompatInput):
-    """Input schema for suppressing or unsuppressing a feature.
+    """Input schema for suppressing or unsuppressing a feature, mate or component.
 
     Attributes:
-        name (str): Feature name to toggle.
+        name (str): Feature, mate or component name to toggle.
         suppress (bool): True to suppress, False to unsuppress.
+        configurations (list[str] | str | None): Change it only there.
     """
 
-    name: str = Field(description="Feature name, e.g. 'Fillet1'")
+    name: str = Field(
+        description=(
+            "Feature, mate or component name, e.g. 'Fillet1', 'Distance1' or 'pump-1'"
+        )
+    )
     suppress: bool = Field(
         default=True, description="True to suppress, False to unsuppress"
     )
+    configurations: list[str] | str | None = Field(
+        default=None,
+        description=(
+            'Configurations to change: "this", "all" or names, e.g. '
+            '["Pressed"]. Omit for the active one'
+        ),
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        self.configurations = read_scope(self.configurations)
 
 
 class RenameFeatureInput(CompatInput):
@@ -2158,6 +2601,134 @@ class SetComponentVisibilityInput(CompatInput):
         if not names:
             raise ValueError("components needs at least one component name")
         self.components = list(dict.fromkeys(names))
+
+
+class ReplaceComponentInput(CompatInput):
+    """Input schema for putting another file in a component's place.
+
+    Attributes:
+        component (str): Top-level component instance name.
+        file_path (str): The .sldprt or .sldasm that takes its place.
+        configuration (str | None): The new file's configuration.
+        all_instances (bool): Replace every instance of the old file.
+        reattach_mates (bool): Let SolidWorks reattach the mates.
+    """
+
+    component: str = Field(
+        description=(
+            "The top-level component to replace, as list_components names it, "
+            "e.g. 'Part1-1'"
+        )
+    )
+    file_path: str = Field(
+        description="Absolute path to the .sldprt or .sldasm that takes its place"
+    )
+    configuration: str | None = Field(
+        default=None,
+        description=(
+            "The new file's configuration to use. Leave it out to match by "
+            "name, SolidWorks' default"
+        ),
+    )
+    all_instances: bool = Field(
+        default=False,
+        description="Replace every instance of the old file, not only this one",
+    )
+    reattach_mates: bool = Field(
+        default=True,
+        description=(
+            "Let SolidWorks reattach the component's mates to the new file's "
+            "faces; those that can't are listed in mate_errors"
+        ),
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        problem = replace_request_problem(self.component, self.file_path)
+        if problem:
+            raise ValueError(problem.removeprefix("Invalid request: "))
+        self.component = self.component.strip()
+        self.file_path = self.file_path.strip()
+        if self.configuration is not None and not self.configuration.strip():
+            self.configuration = None
+
+
+class AppearanceScopeInput(CompatInput):
+    """Where a colour lives: the active part, one of its bodies, or a component.
+
+    Attributes:
+        component (str | None): A component of the active assembly.
+        body (str | None): A solid body of the active part.
+    """
+
+    component: str | None = Field(
+        default=None,
+        description=(
+            "In an assembly: the component as list_components names it, e.g. "
+            "'valve-1'. One inside a sub-assembly is 'pump-1/spring-1'"
+        ),
+    )
+    body: str | None = Field(
+        default=None,
+        description=(
+            "In a part: one solid body, as list_bodies names it; leave it out "
+            "for the whole part"
+        ),
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        self.component = (self.component or "").strip() or None
+        self.body = (self.body or "").strip() or None
+        if self.component and self.body:
+            raise ValueError("give component or body, not both")
+
+
+class GetAppearanceInput(AppearanceScopeInput):
+    """Input schema for reading a colour; see :class:`AppearanceScopeInput`."""
+
+
+class SetAppearanceInput(AppearanceScopeInput):
+    """Input schema for colouring a part, a body or a component.
+
+    Attributes:
+        color (str | list[int] | None): Hex or [r, g, b] 0-255.
+        transparency (float | None): 0 solid to 1 clear.
+        preset (str | None): A ready look.
+    """
+
+    color: str | list[int] | None = Field(
+        default=None,
+        description=(
+            "The colour, as hex '#1E6FD9' or [r, g, b] whole numbers 0-255. Leave "
+            "it out to keep the colour (or the preset's)"
+        ),
+    )
+    transparency: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="0 solid to 1 fully clear; e.g. 0.75 for a clear housing",
+    )
+    preset: PresetName | None = Field(
+        default=None,
+        description=(
+            "A ready look (colour, transparency, shine); color and transparency "
+            "override it"
+        ),
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        super().model_post_init(__context)
+        if self.color is None and self.transparency is None and self.preset is None:
+            raise ValueError("give color, transparency or preset")
+        self.rgb()
+
+    def rgb(self) -> list[int] | None:
+        """``color`` as three whole numbers 0-255, or None.
+
+        Raises:
+            ValueError: ``color`` is neither hex nor [r, g, b] 0-255.
+        """
+        return None if self.color is None else parse_color(self.color)
 
 
 class SetComponentTransformInput(CompatInput):
@@ -2846,25 +3417,30 @@ async def register_modeling_tools(
         """Open a part, assembly or drawing from disk and make it the active document.
 
         Use it to start work on an existing file. To switch to a document that is
-        already open, use `activate_document`. With `read_only: true` it opens the
-        file so SolidWorks saves nothing over it, to inspect someone's file safely
-        (`get_feature_definition`, `get_sketch`). Needs: the file on disk (a vault
-        file must be checked out). Changes: opens the document; nothing is written.
-        Returns: `model` with `title`, `type`, `path`, `configuration` and
-        `read_only` (read back from SolidWorks); `summary` of its tree (`features`,
-        `by_type`, the `last` 5, a part's `bodies`); `open_documents` (those with a
-        window: `title`, `type`, `active`, `modified`); and a `warning` quoting a
-        dialog SolidWorks showed (and the server cancelled) when the file opened
-        anyway, or when a read-only open found it already open for editing.
+        already open, use `activate_document`. With `read_only: true` SolidWorks
+        saves nothing over the file, to inspect someone's file safely
+        (`get_feature_definition`, `get_sketch`). A reference on a dead network
+        host refuses the open (`host_unreachable`) unless `missing_references`.
+        Needs: the file on disk (a vault file must be checked out). Changes: opens
+        the document; nothing is written. Returns: `model` with `title`, `type`,
+        `path`, `configuration` and `read_only`; `summary` of its tree
+        (`features`, `by_type`, the `last` 5, a part's `bodies`); `open_documents`
+        (those with a window: `title`, `type`, `active`, `modified`);
+        `references` (any `missing`, `unreachable`, `skipped`); and a `warning`
+        quoting a dialog the server cancelled when the file opened anyway, when a
+        read-only open found it open for editing, or when references are missing.
 
         Args:
             input_data: The file. `file_path` (.sldprt, .sldasm or .slddrw) is
-                required; `read_only` is off.
+                required; `read_only` is off; `missing_references` is unset.
 
         Returns:
             dict[str, Any]: The opened document.
         """
         input_data = normalize_input(input_data, OpenModelInput)
+        # "ask": refused, nothing opened, when SolidWorks would wait on a
+        # network host that doesn't answer (GlauCO: 220 s a file).
+        choice = input_data.missing_references or "ask"
         if input_data.read_only:
             require_capability(
                 adapter,
@@ -2873,14 +3449,20 @@ async def register_modeling_tools(
                 "opened. Open it without read_only, and don't save it.",
             )
             result = await adapter.open_model_read_only(
-                input_data.file_path, list_documents=True, summarize=True
+                input_data.file_path,
+                list_documents=True,
+                summarize=True,
+                missing_references=choice,
             )
         else:
             result = await adapter.open_model(
-                input_data.file_path, list_documents=True, summarize=True
+                input_data.file_path,
+                list_documents=True,
+                summarize=True,
+                missing_references=choice,
             )
 
-        require_success(result, context="Failed to open model")
+        require_success(result, context="Failed to open model", with_data=True)
         model = result.data
         title = _result_value(model, "title", "name", default=input_data.file_path)
         model_type = _result_value(model, "type", default="Part")
@@ -2925,6 +3507,11 @@ async def register_modeling_tools(
                 "not read-only: saving would write the file. Close it first "
                 "(close_model) to open it read-only."
             )
+        found = metadata.get("reference_check") if isinstance(metadata, dict) else None
+        if isinstance(found, dict):
+            reply["references"], note = _references_reply(found)
+            if note:
+                warnings.append(note)
         if warnings:
             reply["warning"] = " ".join(warnings)
         return reply
@@ -3069,17 +3656,17 @@ async def register_modeling_tools(
         """Close the active document, saving it first only if asked.
 
         Use it when you are done with a document. Unsaved changes are lost unless `save`
-        is on. With `close_leftovers` it also closes parts SolidWorks still has loaded
-        with no window and no open document using them (left by a closed assembly; their
-        `~$` lock files stay until then), never one with unsaved changes;
-        `list_open_documents` with `check_hidden` shows them first. Needs: an open,
+        is on. With `close_leftovers` it also closes parts a closed assembly left
+        loaded, with or without a window, never one with unsaved changes or that
+        another open document uses; `list_open_documents` with `check_hidden`
+        shows them first. Needs: an open,
         active document, unless `keep_active`. Changes: closes the document, and with
         `save` writes it first, without SolidWorks dialogs; a save that fails, or that
         would overwrite the user's own modified part files (`confirmation_required`),
         leaves the document open. Returns: `saved`, whether a save was asked for,
         `closed` (the documents it closed, by file name), `open_documents` (those
         left: `title`, `type`, `active`, `modified`), and with `close_leftovers`
-        `leftovers` (`closed`, `still_loaded`, `kept_modified`).
+        `leftovers` (`closed`, `still_loaded`, `kept_modified`, `in_use`).
 
         Args:
             input_data: The close. Nothing is required: `save`,
@@ -3094,10 +3681,14 @@ async def register_modeling_tools(
         closed_active = False
         result = None
         if not input_data.keep_active:
+            # What a closed assembly held, read before it closes, so the
+            # parts it opened go with it even with windows of their own.
+            used = {"list_used": True} if input_data.close_leftovers else {}
             result = await adapter.close_model(
                 input_data.save,
                 input_data.overwrite_modified_references,
                 list_documents=True,
+                **used,
             )
             nothing_open = (
                 input_data.close_leftovers
@@ -3122,7 +3713,13 @@ async def register_modeling_tools(
             "close_leftover_documents",
             "The active adapter can't close documents loaded without a window.",
         )
-        left = await adapter.close_leftover_documents()
+        metadata = getattr(result, "metadata", None) if closed_active else None
+        released = (
+            metadata.get("used_documents") if isinstance(metadata, dict) else None
+        )
+        left = await adapter.close_leftover_documents(
+            **({"released": released} if released else {})
+        )
         require_success(left, context="Failed to close the leftover documents")
         leftovers = left.data if isinstance(left.data, dict) else {}
         closed = leftovers.get("closed") or []
@@ -3132,11 +3729,21 @@ async def register_modeling_tools(
             part
             for part in (
                 reply["message"],
-                f"closed {len(closed)} leftover document(s)",
+                f"closed {len(closed)} leftover document(s)"
+                + (f": {', '.join(d['title'] for d in closed)}" if closed else ""),
             )
             if part
         )
         notes = []
+        if in_use := leftovers.get("in_use"):
+            notes.append(
+                "Left open because another open document uses them: "
+                + ", ".join(
+                    f"{d['title']} (used by {', '.join(d.get('used_by') or [])})"
+                    for d in in_use
+                )
+                + "."
+            )
         if kept := leftovers.get("kept_modified"):
             notes.append(
                 "Left open because they have unsaved changes: "
@@ -3351,37 +3958,47 @@ async def register_modeling_tools(
     async def get_dimension(input_data: GetDimensionInput) -> dict[str, Any]:
         """Read one dimension of the active model by its full name, e.g. "D1@Sketch1".
 
-        Find names with `list_model_dimensions`. Needs: an open part or assembly.
-        Read-only. Returns: `dimension` with `name`, `value`, `units` and `kind`:
+        Find names with `list_model_dimensions`. `configurations` reads it in those
+        configurations too. Needs: an open part or assembly. Read-only. Returns:
+        `dimension` with `name`, `value` (active configuration), `units` and `kind`:
         mm for a length, degrees (`deg`) for an angle, a whole number for a count
-        such as a pattern's instances.
+        such as a pattern's instances, `units` null for a `number` such as a
+        thread's revolutions; `by_configuration` with `configurations`.
 
         Args:
             input_data: The dimension. Give `name` (or `dimension_name`), e.g.
-                "D1@Boss-Extrude1".
+                "D1@Boss-Extrude1"; `configurations` is optional.
 
         Returns:
             dict[str, Any]: The dimension's value.
         """
         input_data = normalize_input(input_data, GetDimensionInput)
-        result = await adapter.get_dimension(input_data.name)
+        result = await adapter.get_dimension(
+            input_data.name, **configurations_kwargs(input_data.configurations)
+        )
 
         require_success(result, context="Failed to get dimension")
         value = result.data
         dimension_value = _result_value(value, "value", default=value)
-        dimension_units = _result_value(value, "units", default="mm")
+        dimension_units = _dimension_units(value)
+        dimension = {
+            "name": input_data.name,
+            "value": dimension_value,
+            "units": dimension_units,
+            "kind": _result_value(value, "kind", default="length"),
+        }
+        message = (
+            f"Dimension {input_data.name} = "
+            f"{_with_units(dimension_value, dimension_units)}"
+        )
+        by_configuration = _result_value(value, "by_configuration")
+        if input_data.configurations is not None and isinstance(by_configuration, dict):
+            dimension["by_configuration"] = by_configuration
+            message += "; " + _per_configuration(by_configuration, dimension_units)
         return {
             "status": "success",
-            "message": (
-                f"Dimension {input_data.name} = "
-                f"{_with_units(dimension_value, dimension_units)}"
-            ),
-            "dimension": {
-                "name": input_data.name,
-                "value": dimension_value,
-                "units": dimension_units,
-                "kind": _result_value(value, "kind", default="length"),
-            },
+            "message": message,
+            "dimension": dimension,
             "execution_time": result.execution_time,
         }
 
@@ -3393,38 +4010,51 @@ async def register_modeling_tools(
         `list_model_dimensions` and check the result with `rebuild_model` or
         `verify_model`. The value is in the dimension's own unit: millimetres for
         a length, degrees for an angle, a whole number for a count (a pattern's
-        instances). A dimension an equation sets (`driven_by`) is refused before
-        anything is written; change it with `set_equations`. Needs: an open part
-        or assembly. Changes: the dimension and
-        the geometry it drives. Returns: `dimension_update` with `name`,
-        `old_value`, `new_value` (read back), `units` and `kind`.
+        instances), the number itself for a `number`. With several
+        configurations, `configurations` says where ("this", "all" or names);
+        a distance or angle mate's value is its dimension (`add_mate`'s
+        `dimension`). A dimension an equation sets (`driven_by`) is refused
+        before anything is written; change it with `set_equations`. Needs: an
+        open part or assembly. Changes: the dimension and the geometry it
+        drives. Returns: `dimension_update` with `name`, `old_value`,
+        `new_value` (read back), `units` and `kind`; with `configurations`,
+        `by_configuration`.
 
         Args:
             input_data: The change. `value` is required, with `name` (or
-                `dimension_name`) such as "D1@Sketch1"; `units` is not used.
+                `dimension_name`) such as "D1@Sketch1"; `configurations` is
+                optional; `units` is not used.
 
         Returns:
             dict[str, Any]: The old and new values.
         """
         input_data = normalize_input(input_data, SetDimensionInput)
-        result = await adapter.set_dimension(input_data.name, input_data.value)
+        result = await adapter.set_dimension(
+            input_data.name,
+            input_data.value,
+            **configurations_kwargs(input_data.configurations),
+        )
 
         require_success(result, context="Failed to set dimension")
         payload = result.data
-        units = _result_value(payload, "units", default="mm")
+        units = _dimension_units(payload)
         new_value = _result_value(payload, "new_value", default=input_data.value)
+        update = {
+            "name": input_data.name,
+            "old_value": _result_value(payload, "old_value"),
+            "new_value": new_value,
+            "units": units,
+            "kind": _result_value(payload, "kind", default="length"),
+        }
+        message = f"Set dimension {input_data.name} = {_with_units(new_value, units)}"
+        by_configuration = _result_value(payload, "by_configuration")
+        if input_data.configurations is not None and isinstance(by_configuration, dict):
+            update["by_configuration"] = by_configuration
+            message += f" in {', '.join(by_configuration)}"
         return {
             "status": "success",
-            "message": (
-                f"Set dimension {input_data.name} = {_with_units(new_value, units)}"
-            ),
-            "dimension_update": {
-                "name": input_data.name,
-                "old_value": _result_value(payload, "old_value"),
-                "new_value": new_value,
-                "units": units,
-                "kind": _result_value(payload, "kind", default="length"),
-            },
+            "message": message,
+            "dimension_update": update,
             "execution_time": result.execution_time,
         }
 
@@ -3792,17 +4422,18 @@ async def register_modeling_tools(
 
     @mcp.tool()
     async def create_sweep(input_data: CreateSweepInput) -> dict[str, Any]:
-        """Sweep a closed profile sketch along a path sketch to make a solid (Insert > Boss/Base > Sweep).
+        """Sweep a closed profile sketch, or a circle, along a path to make a solid (Insert > Boss/Base > Sweep).
 
-        Draw the closed profile and the open path as two sketches first. The profile is
-        the sketch you closed last that isn't the path. Needs: an open part with both
-        sketches. Changes: adds a Sweep feature. Returns: `sweep` with `name`, `path`,
-        `twist_along_path` and `twist_angle`.
+        The path is an open sketch or a curve such as a helix (`create_helix`). With
+        `circular_profile_diameter_mm` a circle of that diameter is swept and no
+        profile sketch is needed; otherwise the profile is the sketch you closed last
+        that isn't the path. Needs: an open part with the path (and the profile).
+        Changes: adds a Sweep feature. Returns: `sweep` with `name`, `path`, `profile`
+        and the twist.
 
         Args:
-            input_data: The sweep. `path` (the path sketch's name) is required;
-                `twist_along_path`, `twist_angle` (degrees) and `merge_result` have
-                defaults; `expect` is optional.
+            input_data: The sweep. `path` is required; the circle, the twist and
+                `merge_result` have defaults; `expect` is optional.
 
         Returns:
             dict[str, Any]: The created sweep.
@@ -3813,22 +4444,289 @@ async def register_modeling_tools(
             twist_along_path=input_data.twist_along_path,
             twist_angle=input_data.twist_angle,
             merge_result=input_data.merge_result,
+            circular_profile_diameter=input_data.circular_profile_diameter_mm,
         )
         result = await adapter.create_sweep(params)
         require_success(result, context="Failed to create sweep")
         feature = result.data
+        applied = _result_value(feature, "parameters", default={})
+        circle = input_data.circular_profile_diameter_mm
+        profile = (
+            f"circle Ø{circle:g} mm"
+            if circle is not None
+            else (applied.get("profile") if isinstance(applied, dict) else None)
+        )
         reply = {
             "status": "success",
             "message": f"Created sweep: {_result_value(feature, 'feature_name', 'name', default='Sweep')}",
             "sweep": {
                 "name": _result_value(feature, "feature_name", "name", default="Sweep"),
                 "path": input_data.path,
+                "profile": profile,
                 "twist_along_path": input_data.twist_along_path,
                 "twist_angle": input_data.twist_angle,
             },
             "execution_time": result.execution_time,
         }
         return await _expected(reply, input_data.expect)
+
+    @mcp.tool()
+    async def create_helix(input_data: CreateHelixInput) -> dict[str, Any]:
+        """Draw a helix or flat spiral curve on a new circle sketch (Insert > Curve > Helix/Spiral).
+
+        Use it as a sweep path (`create_sweep`; `circular_profile_diameter_mm` for a
+        round wire); for a spring use `create_spring`. It runs along the plane's
+        normal from the circle. Give two of `pitch_mm`, `height_mm` and `revolutions`.
+        Needs: an open part. Changes: adds a sketch and a Helix/Spiral feature.
+        Returns: `helix` with `name`, pitch, height, turns, `axis`, and `start_mm`,
+        `end_mm` and `hand` read from the curve.
+
+        Args:
+            input_data: The helix. `diameter_mm` and two of pitch, height and turns
+                are required.
+
+        Returns:
+            dict[str, Any]: The helix made.
+        """
+        input_data = normalize_input(input_data, CreateHelixInput)
+        result = await adapter.create_helix(input_data.parameters())
+        require_success(result, context="Failed to create the helix")
+        data = dict(result.data or {})
+        warning = data.pop("warning", None)
+        kind = "spiral" if data.get("kind") == "spiral" else "helix"
+        sizes = [
+            text.format(data[key])
+            for key, text in (
+                ("revolutions", "{:g} turns"),
+                ("pitch_mm", "pitch {:g} mm"),
+                ("height_mm", "{:g} mm tall"),
+            )
+            if isinstance(data.get(key), int | float)
+        ]
+        reply: dict[str, Any] = {
+            "status": "success",
+            "message": (
+                f"Created {kind} {data.get('name')} ({', '.join(sizes)}), "
+                f"Ø{input_data.diameter_mm:g} mm on {data.get('plane')}"
+            ),
+            "helix": data,
+            "execution_time": result.execution_time,
+        }
+        if warning:
+            reply["warning"] = warning
+        return reply
+
+    async def _remove_features(names: list[str]) -> None:
+        """Delete what a failed spring made, last first, each with its sketch."""
+        for name in reversed(names):
+            await adapter.delete_feature(name, delete_absorbed=True)
+
+    async def _grind_spring_ends(
+        input_data: CreateSpringInput, helix: dict[str, Any], made: list[str]
+    ) -> AdapterResult[Any] | None:
+        """Cut both ends of the spring flat at its centreline's ends.
+
+        Each cut is sketched on a plane one wire diameter beyond an end, so all
+        the spring lies on one side of it and the cut goes toward it, one wire
+        diameter deep (the cut's own side choice; nothing assumes which way
+        the plane's normal points).
+
+        Returns:
+            AdapterResult | None: The first step that failed, or None.
+        """
+        wire = input_data.wire_diameter_mm
+        reach = (input_data.mean + wire) / 2.0 + wire
+        axis = helix.get("axis") or {}
+        for offset in (-wire, float(helix.get("height_mm") or 0.0) + wire):
+            plane = await adapter.create_reference_plane(
+                str(helix.get("plane") or input_data.plane), offset=offset
+            )
+            if not plane.is_success:
+                return plane
+            plane_name = str((plane.data or {}).get("name"))
+            made.append(plane_name)
+            opened = await adapter.create_sketch(plane_name)
+            if not opened.is_success:
+                return opened
+            sketch = (
+                opened.data.get("sketch_name") or opened.data.get("name")
+                if isinstance(opened.data, dict)
+                else opened.data
+            )
+            made.append(str(sketch))
+            at = (
+                sketch_point((opened.metadata or {}).get("axes"), axis["point_mm"])
+                if axis.get("point_mm")
+                else None
+            ) or (0.0, 0.0)
+            circle = await adapter.add_circle(float(at[0]), float(at[1]), reach)
+            await adapter.exit_sketch()
+            if not circle.is_success:
+                return circle
+            cut = await adapter.create_cut_extrude(
+                ExtrusionParameters(
+                    depth=wire,
+                    end_condition="Blind",
+                    merge_result=False,
+                    feature_scope=False,
+                    auto_select=True,
+                    sketch_name=str(sketch),
+                )
+            )
+            if not cut.is_success:
+                return cut
+            made.append(str(_result_value(cut.data, "feature_name", "name")))
+        return None
+
+    @mcp.tool()
+    async def create_spring(input_data: CreateSpringInput) -> dict[str, Any]:
+        """Model a helical compression spring: a round wire swept along a helix, closed or ground ends.
+
+        Closed ends add a dead coil at each end at pitch = wire; ground ends are also
+        cut flat. Free length is `calculate_spring`'s, which gives rate and stresses.
+        Best in a new part. Needs: an open part. Changes: adds a Helix/Spiral and a
+        Sweep body (ground: two planes, two cuts); a failed call removes them.
+        Returns: `spring` (coils, `free_length_mm`, `wire_volume_mm3`, `helix`,
+        `sweep`, `hand_built`) and `measured_change` (volume before and after).
+
+        Args:
+            input_data: The spring. Wire, one coil diameter, `pitch_mm` and
+                `active_coils` are required.
+
+        Returns:
+            dict[str, Any]: The spring made.
+        """
+        from ..utils import spring_design
+
+        input_data = normalize_input(input_data, CreateSpringInput)
+        wire, mean, pitch = (
+            input_data.wire_diameter_mm,
+            input_data.mean,
+            input_data.pitch_mm,
+        )
+        coils, ends = input_data.active_coils, input_data.ends
+        rows = spring_design.coil_rows(wire, pitch, coils, ends)
+        shape: dict[str, Any] = (
+            {"pitch_mm": pitch, "revolutions": coils}
+            if ends == "plain"
+            else {"regions": rows, "first_pitch_mm": wire}
+        )
+        before = await _read_summary(adapter, before_feature=True)
+        helix = await adapter.create_helix(
+            HelixParameters(
+                plane=input_data.plane,
+                diameter_mm=mean,
+                hand=input_data.hand,
+                **shape,
+            )
+        )
+        require_success(helix, context="Failed to make the spring's helix")
+        coil = dict(helix.data or {})
+        made = [str(coil.get("name"))]
+        sweep = await adapter.create_sweep(
+            SweepParameters(
+                path=made[0], circular_profile_diameter=wire, merge_result=False
+            )
+        )
+        if not sweep.is_success:
+            await _remove_features(made)
+        require_success(sweep, context="Failed to sweep the wire along the helix")
+        sweep_name = str(_result_value(sweep.data, "feature_name", "name"))
+        made.append(sweep_name)
+        failed = (
+            await _grind_spring_ends(input_data, coil, made)
+            if ends == "closed_ground"
+            else None
+        )
+        if failed is not None:
+            await _remove_features(made)
+            require_success(failed, context="Failed to grind the spring's ends")
+        after = await _read_summary(adapter) if before is not None else None
+        first_pitch = pitch if ends == "plain" else wire
+        length = spring_design.centreline_length(rows, first_pitch, mean)
+        free = spring_design.free_length(pitch, coils, wire, ends)
+        spring: dict[str, Any] = {
+            "wire_diameter_mm": wire,
+            "mean_diameter_mm": round(mean, 4),
+            "outer_diameter_mm": round(mean + wire, 4),
+            "inner_diameter_mm": round(mean - wire, 4),
+            "pitch_mm": pitch,
+            "active_coils": coils,
+            "total_coils": spring_design.total_coils(coils, ends),
+            "ends": ends,
+            "hand": input_data.hand,
+            "hand_built": coil.get("hand"),
+            "free_length_mm": round(free, 4),
+            "wire_length_mm": round(length, 3),
+            "wire_volume_mm3": round(length * math.pi * wire**2 / 4.0, 3),
+            "helix": coil.get("name"),
+            "sweep": sweep_name,
+            "axis": coil.get("axis"),
+        }
+        if ends == "closed_ground":
+            spring["grind_features"] = made[2:]
+        reply: dict[str, Any] = {
+            "status": "success",
+            "message": (
+                f"Created a {input_data.hand}-hand spring {sweep_name}: wire "
+                f"Ø{wire:g} mm, OD {mean + wire:g} mm, {coils:g} active of "
+                f"{spring['total_coils']:g} coils, {ends} ends, free length "
+                f"{free:g} mm"
+            ),
+            "spring": spring,
+            "execution_time": sweep.execution_time,
+        }
+        reply = _attach_measured_change(reply, before, after)
+        reply = _add_warnings(
+            reply, _spring_warnings(spring, coil, reply.get("measured_change"))
+        )
+        return await _expected(reply, input_data.expect, after)
+
+    @mcp.tool()
+    async def calculate_spring(input_data: CalculateSpringInput) -> dict[str, Any]:
+        """Size a helical compression spring without SolidWorks: rate, lengths, force, Wahl-corrected stress.
+
+        k = G d^4 / (8 D^3 N_a). `pitch_mm` or `free_length_mm` gives the lengths
+        and the load at solid; one working point (`deflection_mm`, `length_mm` or
+        `force_n`) its force and stress. G defaults to stainless 302. Read-only.
+        Returns: `spring` with `rate_n_per_mm`, `wahl_factor`, `total_coils`,
+        `solid_height_mm`, `free_length_mm`, `at_solid`, `at_load`, and a
+        `warning` for an awkward index or coil count, buckling or a load past solid.
+
+        Args:
+            input_data: The spring. Wire, one coil diameter and `active_coils` are
+                required.
+
+        Returns:
+            dict[str, Any]: The spring's numbers.
+        """
+        started = time.perf_counter()
+        input_data = normalize_input(input_data, CalculateSpringInput)
+        spring = input_data.design()
+        warnings = spring.pop("warnings")
+        load = spring.get("at_load")
+        message = (
+            f"Rate {spring['rate_n_per_mm']:g} N/mm"
+            + (
+                f", free length {spring['free_length_mm']:g} mm"
+                if "free_length_mm" in spring
+                else ""
+            )
+            + f", solid height {spring['solid_height_mm']:g} mm"
+            + (
+                f"; {load['force_n']:g} N and {load['shear_stress_mpa']:g} MPa at "
+                f"{load['deflection_mm']:g} mm deflection"
+                if load
+                else ""
+            )
+        )
+        reply: dict[str, Any] = {
+            "status": "success",
+            "message": message,
+            "spring": spring,
+            "execution_time": round(time.perf_counter() - started, 6),
+        }
+        return _add_warnings(reply, warnings)
 
     @mcp.tool()
     async def create_loft(input_data: CreateLoftInput) -> dict[str, Any]:
@@ -3930,8 +4828,9 @@ async def register_modeling_tools(
         from `list_components`. A distance or angle mate can land on the side you
         didn't mean: `flip: true` puts it on the other. Needs: an open assembly with
         both components. Changes: adds a mate and may move components. Returns: `mate`
-        with `mate_type`, `components`, `entities`, `flipped` (distance and angle
-        mates), `geometry_moved` and `moved_components`; with `check_interference`,
+        with `name`, `mate_type`, `components`, `entities`, `flipped` and `dimension`
+        (distance and angle mates; `set_dimension` takes it), `geometry_moved` and
+        `moved_components`; with `check_interference`,
         `interference` (check_interference's counts and `top_pairs`); a `warning`
         when a flip didn't take or the check failed.
 
@@ -4092,6 +4991,149 @@ async def register_modeling_tools(
         return {
             "status": "success",
             "message": message,
+            "data": data,
+            "execution_time": result.execution_time,
+        }
+
+    @mcp.tool()
+    async def replace_component(input_data: ReplaceComponentInput) -> dict[str, Any]:
+        """Replace a component of the active assembly with another part or assembly file, keeping its place and the mates that still find their faces.
+
+        Use it to swap a placeholder for the real file (Part1-1 for a pump
+        sub-assembly) instead of deleting it and mating again. Top-level components
+        only; the new file's origin goes where the old one's was. Mates that no
+        longer solve are reported, not repaired (add_mate, delete_feature). Nothing
+        is saved. Needs: an open assembly and the file on disk. Changes: the
+        component and its mates. Returns: `data` with `replaced`, `component`
+        (`name`, `file_path`, `placement`, `bounding_box_mm`), `new_components`,
+        `mate_errors` (`mate`, `error`, `new`) and `mates_removed`; a `warning`
+        names failed mates.
+
+        Args:
+            input_data: `component` (as list_components names it) and
+                `file_path` are required; `configuration`, `all_instances`
+                (false) and `reattach_mates` (true) are optional.
+
+        Returns:
+            dict[str, Any]: The new component and the mates in error.
+        """
+        input_data = normalize_input(input_data, ReplaceComponentInput)
+        result = await adapter.replace_component(
+            input_data.component,
+            input_data.file_path,
+            input_data.configuration,
+            input_data.all_instances,
+            input_data.reattach_mates,
+        )
+        require_success(result, context="Failed to replace the component")
+        data = result.data if isinstance(result.data, dict) else {}
+        new = (data.get("component") or {}).get("name") or "the new component"
+        gone = ", ".join(data.get("replaced") or [input_data.component])
+        reply: dict[str, Any] = {
+            "status": "success",
+            "message": f"Replaced {gone} with {new}",
+            "data": data,
+            "execution_time": result.execution_time,
+        }
+        warnings = _replace_warnings(data)
+        if warnings:
+            reply["warning"] = " ".join(warnings)
+        return reply
+
+    def _replace_warnings(data: dict[str, Any]) -> list[str]:
+        """What a replace left for the agent to repair: failed and removed mates."""
+        errors = [e for e in data.get("mate_errors") or [] if isinstance(e, dict)]
+        failed = [e for e in errors if e.get("new")]
+        old = [str(e.get("mate")) for e in errors if not e.get("new")]
+        said = []
+        if failed:
+            named = "; ".join(f"{e.get('mate')} ({e.get('error')})" for e in failed)
+            said.append(
+                f"{len(failed)} mate(s) failed after the replace: {named}. Repair "
+                "them with add_mate (delete the broken ones with delete_feature), "
+                "or undo."
+            )
+        removed = [str(m) for m in data.get("mates_removed") or []]
+        if removed:
+            said.append(f"SolidWorks removed mate(s): {', '.join(removed)}.")
+        if old:
+            said.append(f"Already in error before: {', '.join(old)}.")
+        return said
+
+    @mcp.tool()
+    async def get_appearance(
+        input_data: GetAppearanceInput | None = None,
+    ) -> dict[str, Any]:
+        """Read the colour and transparency of the active part, one of its bodies, or one component of the active assembly.
+
+        Use it before a render or `set_appearance`. In an assembly without
+        `component`, every top-level component is listed. `source` is `own`, `part`
+        (the part file's) or `default`. Needs: an open part or assembly. Read-only.
+        Returns: `data` with `scope`, `rgb`, `hex`, `transparency`, `lighting` and
+        `source`, or `components`.
+
+        Args:
+            input_data: Nothing is required: `component` (in an assembly) or
+                `body` (in a part) narrows it.
+
+        Returns:
+            dict[str, Any]: The colour.
+        """
+        input_data = normalize_input(input_data, GetAppearanceInput)
+        result = await adapter.get_appearance(input_data.component, input_data.body)
+        require_success(result, context="Failed to read the appearance")
+        data = result.data if isinstance(result.data, dict) else {}
+        if data.get("scope") == "components":
+            message = f"Read {len(data.get('components') or [])} component colour(s)"
+        else:
+            where = data.get(str(data.get("scope"))) or f"the {data.get('scope')}"
+            message = (
+                f"{where}: {data.get('hex')}, transparency {data.get('transparency')}"
+            )
+        return {
+            "status": "success",
+            "message": message,
+            "data": data,
+            "execution_time": result.execution_time,
+        }
+
+    @mcp.tool()
+    async def set_appearance(input_data: SetAppearanceInput) -> dict[str, Any]:
+        """Colour the active part, one of its bodies, or one component of the active assembly, and set its transparency, for pictures and renders.
+
+        Use it for a clear housing, a blue valve, a steel spring (`set_material`
+        changes mass, not colour). Give `color`, `transparency`, a `preset` or
+        several: a preset sets colour, transparency and shine, and the other two
+        override it; what you leave out stays. In an assembly give `component`: the
+        part file keeps its own colour. A value SolidWorks didn't take is an error.
+        Needs: an open part or assembly. Changes: the appearance. Returns: `data`
+        with `scope`, `rgb`, `hex`, `transparency`, `lighting`, `before` and
+        `method`.
+
+        Args:
+            input_data: One of `color`, `transparency` and `preset` is required;
+                `component` (in an assembly) or `body` (in a part) picks the scope.
+
+        Returns:
+            dict[str, Any]: The colour read back.
+        """
+        input_data = normalize_input(input_data, SetAppearanceInput)
+        result = await adapter.set_appearance(
+            input_data.rgb(),
+            input_data.transparency,
+            input_data.preset,
+            input_data.component,
+            input_data.body,
+        )
+        require_success(result, context="Failed to set the appearance")
+        data = result.data if isinstance(result.data, dict) else {}
+        where = data.get(str(data.get("scope"))) or f"the {data.get('scope')}"
+        return {
+            "status": "success",
+            "message": (
+                f"{where} is now {data.get('hex')}, transparency "
+                f"{data.get('transparency')}"
+            ),
             "data": data,
             "execution_time": result.execution_time,
         }
@@ -4274,34 +5316,50 @@ async def register_modeling_tools(
 
     @mcp.tool()
     async def suppress_feature(input_data: SuppressFeatureInput) -> dict[str, Any]:
-        """Suppress or unsuppress a feature of the active model; suppressed features stay in the tree but are not built.
+        """Suppress or unsuppress a feature, mate or component of the active model; suppressed ones stay in the tree but are not built.
 
-        Use it to turn off a feature that breaks the rebuild without deleting it. Needs:
-        an open part or assembly. Changes: the feature's suppression state, and its
-        children's. Returns: `data` with `feature`, `requested`, `suppressed` (read
-        back; null when unreadable) and `was_suppressed`.
+        Use it to turn off a feature that breaks the rebuild without deleting it, or
+        to vary a model by configuration: `configurations` changes it only there
+        ("this", "all" or names). Needs: an open part or assembly. Changes: the
+        suppression state, and its children's. Returns: `data` with `feature`,
+        `requested`, `suppressed` (read back; null when unreadable) and
+        `was_suppressed`; for a component or with `configurations`, `kind` and
+        `by_configuration`.
 
         Args:
-            input_data: The feature. `name` is required; `suppress` defaults to on
-                (pass false to unsuppress).
+            input_data: The feature, mate or component. `name` is required;
+                `suppress` defaults to on (pass false to unsuppress).
 
         Returns:
             dict[str, Any]: The new state.
         """
         input_data = normalize_input(input_data, SuppressFeatureInput)
-        result = await adapter.suppress_feature(input_data.name, input_data.suppress)
+        result = await adapter.suppress_feature(
+            input_data.name,
+            input_data.suppress,
+            **configurations_kwargs(input_data.configurations),
+        )
         require_success(result, context="Failed to suppress feature")
         data = result.data if isinstance(result.data, dict) else {}
         verb = "Suppressed" if input_data.suppress else "Unsuppressed"
         message = f"{verb} {input_data.name}"
-        if data.get("suppressed") is None:
+        states = data.get("by_configuration")
+        if isinstance(states, dict) and states:
+            message += f" in {', '.join(states)}"
+            unread = [config for config, state in states.items() if state is None]
+            if unread:
+                message += f" (state could not be read back in {', '.join(unread)})"
+        elif data.get("suppressed") is None:
             message += " (state could not be read back)"
-        return {
+        reply: dict[str, Any] = {
             "status": "success",
             "message": message,
             "data": data,
             "execution_time": result.execution_time,
         }
+        if data.get("warning"):
+            reply["warning"] = data["warning"]
+        return reply
 
     @mcp.tool()
     async def rename_feature(input_data: RenameFeatureInput) -> dict[str, Any]:
@@ -4929,10 +5987,10 @@ async def register_modeling_tools(
         Use it for symmetric parts: model one half, then mirror. Body mirroring (the
         default) is what works for lofts and sweeps; to mirror a cut, name the cut and
         set `mirror_bodies` off. Features a listed pattern already repeats are left
-        out (`left_out`). It fails when the volume doesn't change, which means
-        nothing was mirrored. Needs: an open part with the named bodies or features.
+        out (`left_out`). It fails when it changed nothing or failed to rebuild.
+        Needs: an open part with the named bodies or features.
         Changes: adds a Mirror feature. Returns: `mirror` with `name`, `mirrored`,
-        `mirror_plane`, `merge`, `mirror_bodies`, and `volume_before`,
+        `mirror_plane`, `merge`, `mirror_bodies`, `faces_made`, and `volume_before`,
         `volume_after` and `volume_change` (mm³, negative for a cut).
 
         Args:
@@ -4959,7 +6017,7 @@ async def register_modeling_tools(
             "mirror": data,
             "execution_time": result.execution_time,
         }
-        _add_warnings(reply, [_left_out_warning(data)])
+        _add_warnings(reply, [_left_out_warning(data), _rebuild_warning(data)])
         return await _expected(reply, input_data.expect)
 
     @mcp.tool()
@@ -4972,12 +6030,11 @@ async def register_modeling_tools(
         that many degrees (360 by default), or `step_angle` for the degrees between
         neighbours, e.g. 3 instances 60 degrees apart; `reverse_direction` turns the
         other way. Features a listed pattern already repeats are left out
-        (`left_out`). It fails when the volume doesn't change, which means no instance
-        landed on the part. Needs: an open part with the named features and axis.
-        Changes: adds a circular pattern feature. Returns: `pattern` with `name`,
-        `patterned`, `axis`, `count`, `step_angle`, `total_angle`,
-        `reverse_direction`, and `volume_before`, `volume_after` and `volume_change`
-        (mm³, negative for cuts).
+        (`left_out`). It fails when no instance landed on the part or it failed to
+        rebuild. Needs: an open part with the named features and axis. Changes: adds a circular pattern feature. Returns: `pattern` with
+        `name`, `patterned`, `axis`, `count`, `step_angle`, `total_angle`,
+        `reverse_direction`, `faces_made`, and `volume_before`, `volume_after` and
+        `volume_change` (mm³, negative for cuts).
 
         Args:
             input_data: The pattern. `features` (at least one), `axis` and `count`
@@ -5028,7 +6085,7 @@ async def register_modeling_tools(
             "pattern": data,
             "execution_time": result.execution_time,
         }
-        _add_warnings(reply, [_left_out_warning(data)])
+        _add_warnings(reply, [_left_out_warning(data), _rebuild_warning(data)])
         return await _expected(reply, input_data.expect)
 
     @mcp.tool()

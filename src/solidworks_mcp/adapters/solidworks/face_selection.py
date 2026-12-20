@@ -12,7 +12,8 @@ Split into three single-purpose pieces so each can be tested on its own:
 
 Live behaviour this relies on (R2026x, 2026-10-13) is recorded in
 ``openspec/changes/archive/2026-10-30-wire-unwired-adapter-tools/design.md``: every dispatch must
-be method-flagged, ``IFace2.Normal`` is ``[0,0,0]`` for non-planar faces,
+be method-flagged (a read through ``raw_dispatch.call`` needs no flag),
+``IFace2.Normal`` is ``[0,0,0]`` for non-planar faces,
 ``IFace2.GetClosestPointOn`` returns the closest point in its first three
 values, a full-circle edge has no vertices, ``IRefPlane.Transform.ArrayData``
 holds the plane normal at ``[6:9]`` and origin at ``[9:12]``, and
@@ -27,6 +28,7 @@ from typing import Any
 from .com_utils import as_list, selection_count
 from .com_utils import attempt as _attempt
 from .com_utils import flag as _flag
+from .raw_dispatch import call, dispatch_array, raw, wrap_all
 
 #: Outward direction for each accepted ``side`` token (case-insensitive).
 #: Aliases follow SolidWorks' default orientation: Front = XY (+Z),
@@ -207,17 +209,14 @@ def edge_matches(kind: str, edge_type: str) -> bool:
 # ---- COM: edge description -----------------------------------------------
 
 
-#: Exactly the members read below. Flagging a whole interface costs ~27 ms
-#: per fresh dispatch (see ``_WALK_MEMBERS`` in pywin32_adapter); a face can
-#: hand back dozens of edges/curves/vertices, so flag just what is used.
-#: ``Select4`` is flagged where an edge is selected (``FaceEdgeSelector.select``),
-#: not on every edge described: one round trip less an edge.
-_EDGE_MEMBERS = ("GetCurve", "GetStartVertex", "GetEndVertex")
-_FACE_MEMBERS = ("GetBox", "GetArea", "GetEdges", "GetClosestPointOn")
-
-
 def describe_edge(adapter: Any, edge: Any) -> dict[str, Any]:
     """Describe an ``IEdge`` in millimetres; unresolvable fields are omitted.
+
+    Every read goes through ``IDispatch.Invoke`` (``raw_dispatch.call``):
+    the curve and vertices it reads are never wrapped and no name is
+    flagged, seven round trips an edge (44.7 ms against 102.5 ms through
+    wrappers on a 10,055-edge part, SOLIDWORKS 2026 SP4.1). The ends are
+    the vertices' points, start then end, as the edge runs.
 
     Returns:
         dict[str, Any]: ``curve`` (``linear``/``circular``/``other``), plus
@@ -225,30 +224,31 @@ def describe_edge(adapter: Any, edge: Any) -> dict[str, Any]:
         (straight-line length - a curved edge is longer), and
         ``center_mm``/``axis``/``radius_mm`` for circular edges.
     """
-    _flag(adapter, edge, *_EDGE_MEMBERS)
     entry: dict[str, Any] = {"curve": "other"}
 
-    curve = _attempt(adapter, lambda: edge.GetCurve())
+    curve = _attempt(adapter, lambda: call(edge, "IEdge", "GetCurve"))
     if curve is not None:
-        _flag(adapter, curve, "IsCircle", "IsLine")
-        if _attempt(adapter, lambda: curve.IsCircle(), False):
+        if _attempt(adapter, lambda: call(curve, "ICurve", "IsCircle"), False):
             entry["curve"] = "circular"
-            params = _attempt(adapter, lambda: list(curve.CircleParams))
+            params = _attempt(
+                adapter, lambda: list(call(curve, "ICurve", "CircleParams"))
+            )
             if params and len(params) >= 7:
                 entry["center_mm"] = [c * 1000 for c in params[0:3]]
                 entry["axis"] = [round(float(c), 6) + 0.0 for c in params[3:6]]
                 entry["radius_mm"] = params[6] * 1000
-        elif _attempt(adapter, lambda: curve.IsLine(), False):
+        elif _attempt(adapter, lambda: call(curve, "ICurve", "IsLine"), False):
             entry["curve"] = "linear"
 
     points = []
     for getter in ("GetStartVertex", "GetEndVertex"):
-        vertex = _attempt(adapter, lambda g=getter: getattr(edge, g)())
+        vertex = _attempt(adapter, lambda g=getter: call(edge, "IEdge", g))
         if vertex is None:
             points.append(None)
             continue
-        _flag(adapter, vertex, "GetPoint")
-        points.append(_attempt(adapter, lambda v=vertex: v.GetPoint()))
+        points.append(
+            _attempt(adapter, lambda v=vertex: call(v, "IVertex", "GetPoint"))
+        )
     start, end = points
     if start:
         entry["start_mm"] = [c * 1000 for c in start]
@@ -298,21 +298,30 @@ class FaceEdgeSelector:
         return self._body_faces(bodies)
 
     def _body_faces(self, bodies: list[Any]) -> list[FaceInfo]:
-        """Describe every face of ``bodies``."""
+        """Describe every face of ``bodies``.
+
+        Read through ``IDispatch.Invoke`` (``raw_dispatch``): three round
+        trips a face, and each face's wrapper made without one.
+        """
         out: list[FaceInfo] = []
         for body in bodies:
-            _flag(self._adapter, body, "GetFaces")
-            for face in _attempt(self._adapter, lambda b=body: b.GetFaces()) or []:
-                _flag(self._adapter, face, *_FACE_MEMBERS)
-                normal = _attempt(self._adapter, lambda f=face: list(f.Normal)) or [
-                    0,
-                    0,
-                    0,
-                ]
+            raw_faces = _attempt(
+                self._adapter, lambda b=body: call(b, "IBody2", "GetFaces")
+            )
+            for face in wrap_all(raw_faces, "IFace2", "GetFaces"):
+                normal = _attempt(
+                    self._adapter, lambda f=face: list(call(f, "IFace2", "Normal"))
+                ) or [0, 0, 0]
                 box = (
-                    _attempt(self._adapter, lambda f=face: list(f.GetBox())) or [0] * 6
+                    _attempt(
+                        self._adapter, lambda f=face: list(call(f, "IFace2", "GetBox"))
+                    )
+                    or [0] * 6
                 )
-                area = _attempt(self._adapter, lambda f=face: f.GetArea()) or 0.0
+                area = (
+                    _attempt(self._adapter, lambda f=face: call(f, "IFace2", "GetArea"))
+                    or 0.0
+                )
                 out.append(
                     FaceInfo(
                         index=len(out),
@@ -330,7 +339,8 @@ class FaceEdgeSelector:
         best: tuple[float, FaceInfo] | None = None
         for f in faces:
             closest = _attempt(
-                self._adapter, lambda f=f: list(f.handle.GetClosestPointOn(*q))
+                self._adapter,
+                lambda f=f: list(call(f.handle, "IFace2", "GetClosestPointOn", *q)),
             )
             if not closest or len(closest) < 3:
                 continue
@@ -391,7 +401,10 @@ class FaceEdgeSelector:
         """Return ``(edge, description)`` for the faces' edges passing the filter."""
         out = []
         for f in faces:
-            for edge in _attempt(self._adapter, lambda f=f: f.handle.GetEdges()) or []:
+            listed = _attempt(
+                self._adapter, lambda f=f: call(f.handle, "IFace2", "GetEdges")
+            )
+            for edge in wrap_all(listed, "IEdge", "GetEdges"):
                 info = describe_edge(self._adapter, edge)
                 if edge_matches(info["curve"], edge_type):
                     info["face_index"] = f.index
@@ -408,6 +421,11 @@ class FaceEdgeSelector:
         ``add_fillet`` with empty ``edge_names`` cannot silently act on a
         partial set.
 
+        Without ``append`` every edge is selected in one call
+        (:meth:`_select_all`); when that doesn't select each one, the
+        selection is cleared and the edges are selected one by one
+        (``IEntity.Select4``), which names the ones that refuse.
+
         Raises:
             RuntimeError: When any edge refuses to select.
         """
@@ -417,11 +435,14 @@ class FaceEdgeSelector:
         if not append:
             _attempt(self._adapter, lambda: model.ClearSelection2(True))
         select_data = _attempt(self._adapter, lambda: sel_mgr.CreateSelectData())
+        if not append and self._select_all(model, edges, select_data):
+            return selection_count(self._adapter, model)
         failed = []
         for i, (edge, _info) in enumerate(edges):
-            _flag(self._adapter, edge, "Select4")
             if not _attempt(
-                self._adapter, lambda e=edge: e.Select4(True, select_data), False
+                self._adapter,
+                lambda e=edge: call(e, "IEdge", "Select4", True, select_data),
+                False,
             ):
                 failed.append(i)
         if failed:
@@ -432,3 +453,48 @@ class FaceEdgeSelector:
                 "on a partial set."
             )
         return selection_count(self._adapter, model)
+
+    def _select_all(
+        self,
+        model: Any,
+        edges: list[tuple[Any, dict[str, Any]]],
+        select_data: Any,
+    ) -> bool:
+        """Select every edge in one ``IModelDocExtension.MultiSelect2`` call.
+
+        Called on a cleared selection only. ``Select4`` an edge took 24.8 ms
+        and one ``MultiSelect2`` of 946 edges 3.9 s (SOLIDWORKS 2026 SP4.1,
+        ``tests/scripts/probe_select_edges_speed.py``).
+
+        Returns:
+            bool: True when SolidWorks reports every edge selected. Otherwise
+            the selection is cleared again and False returned, for the
+            one-by-one path to select them and name any that refuse; also
+            False, with nothing selected, when an edge is not a COM dispatch.
+        """
+        handles = [raw(edge) for edge, _info in edges]
+        if not handles or any(handle is None for handle in handles):
+            return False
+        array = dispatch_array(handles)
+        extension = _attempt(self._adapter, lambda: model.Extension)
+        if array is None or extension is None:
+            return False
+        selected = _attempt(
+            self._adapter,
+            lambda: call(
+                extension,
+                "IModelDocExtension",
+                "MultiSelect2",
+                array,
+                True,
+                select_data,
+            ),
+        )
+        if (
+            isinstance(selected, int)
+            and not isinstance(selected, bool)
+            and selected == len(handles)
+        ):
+            return True
+        _attempt(self._adapter, lambda: model.ClearSelection2(True))
+        return False

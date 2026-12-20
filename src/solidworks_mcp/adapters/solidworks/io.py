@@ -17,6 +17,8 @@ from .. import sw_type_info as _sw_type_info
 from ..base import AdapterResult, AdapterResultStatus, MassProperties, SolidWorksModel
 from . import loaded_documents as _loaded
 from . import placement as _placement
+from . import reference_check as _reference_check
+from . import references as _references
 from . import saving
 from .face_selection import mate_entity_label
 
@@ -104,22 +106,84 @@ _MATE_ALIGNMENTS: dict[str, int] = {
 #: ``IDimension.GetType()`` (swDimensionParamType_e, read from swconst.tlb):
 #: what a dimension measures, the unit the tools use for it, and the factor
 #: from that unit to ``SystemValue`` (metres, radians, or the count itself).
-#: An unknown type is treated as a length, as every dimension was before.
-DIMENSION_KINDS: dict[int, tuple[str, str, float]] = {
+DIMENSION_KINDS: dict[int, tuple[str, str | None, float]] = {
     0: ("length", "mm", 0.001),
     1: ("angle", "deg", math.pi / 180.0),
     2: ("count", "count", 1.0),
 }
 
+#: A value with no unit that may have decimals, such as a thread's
+#: revolutions (a SweepThread's D5): ``SystemValue`` is the number itself.
+NUMBER_KIND: tuple[str, str | None, float] = ("number", None, 1.0)
 
-def dimension_kind(adapter: Any, dimension: Any) -> tuple[str, str, float]:
-    """``(kind, unit, factor)`` for an ``IDimension``, from its ``GetType()``."""
+#: ``IDisplayDimension.GetType()`` (``swDimensionType_e``) values that
+#: measure an angle: ``swAngularDimension``, ``swAngularOrdinateDimension``.
+ANGULAR_DISPLAY_TYPES = frozenset({3, 16})
+
+
+def _has_no_unit(adapter: Any, dimension: Any) -> bool:
+    """Whether a dimension's value is a plain number, by its two values.
+
+    ``Value`` is in the document's units and ``SystemValue`` in metres or
+    radians, so a length in a millimetre part reads 3 and 0.003 (in an inch
+    part, 0.0591 and 0.0015 for 1.5 mm, live 2026-12-19); a number with no
+    unit reads the same in both. A length in a part whose length unit is the
+    metre reads the same too, so the document's unit is asked then
+    (``equations.document_units``). A zero is no evidence: every kind reads
+    0 in both (two thread angles at 0, live 2026-12-19), so it keeps its
+    named kind, a length by default; nor is a value or unit that can't be
+    read.
+    """
+    from .equations import document_units
+
+    value = adapter._attempt(lambda: dimension.Value, default=None)
+    system = adapter._attempt(lambda: dimension.SystemValue, default=None)
+    numbers = all(
+        isinstance(v, int | float) and not isinstance(v, bool) for v in (value, system)
+    )
+    if not numbers or system == 0:
+        return False
+    if not math.isclose(value, system, rel_tol=1e-9):
+        return False
+    unit = document_units(adapter, adapter.currentModel)
+    return unit is not None and unit != "m"
+
+
+def dimension_kind(
+    adapter: Any, dimension: Any, display: Any = None
+) -> tuple[str, str | None, float]:
+    """``(kind, unit, factor)`` for an ``IDimension``.
+
+    ``GetType()`` (``swDimensionParamType_e``) names an angle or a count. A
+    length, or a type it doesn't name (``swDimensionParamTypeUnknown``, -1,
+    or no answer), is checked further, as a thread's revolution count was
+    read as 3000 mm (GlauCO session, 2026-12-19):
+
+    * an unnamed type whose display dimension (``display``, an
+      ``IDisplayDimension``) is angular (:data:`ANGULAR_DISPLAY_TYPES`) is an
+      angle;
+    * one whose ``Value`` and ``SystemValue`` agree, and aren't 0, is a
+      plain number (:data:`NUMBER_KIND`: units None, decimals kept), unless
+      the part's length unit is the metre (:func:`_has_no_unit`);
+    * anything else is a length, as every dimension was before.
+    """
     dimension = _sw_type_info.flagged(dimension, "IDimension")
     code = adapter._attempt(lambda: dimension.GetType(), default=None)
-    try:
-        return DIMENSION_KINDS[int(code)]
-    except (TypeError, ValueError, KeyError):
-        return DIMENSION_KINDS[0]
+    known = (
+        DIMENSION_KINDS.get(int(code))
+        if isinstance(code, int | float) and not isinstance(code, bool)
+        else None
+    )
+    if known is not None and known[0] != "length":
+        return known
+    if known is None and display is not None:
+        _sw_type_info.flag_members(display, "GetType")
+        shape = adapter._attempt(lambda: display.GetType(), default=None)
+        if shape in ANGULAR_DISPLAY_TYPES:
+            return DIMENSION_KINDS[1]
+    if _has_no_unit(adapter, dimension):
+        return NUMBER_KIND
+    return DIMENSION_KINDS[0]
 
 
 def document_names(title: Any, path: Any) -> set[str]:
@@ -1472,6 +1536,26 @@ def _box_from_metres(raw: Any, method: str) -> dict[str, Any] | None:
     }
 
 
+def model_size_mm(adapter: Any, doc: Any) -> list[float] | None:
+    """A part's or assembly's box size in mm, ``[x, y, z]``, from one call.
+
+    ``IPartDoc.GetPartBox(True)`` or ``IAssemblyDoc.GetBox(0)``: both can be
+    loose on curved faces, which is close enough to tell a part that lies
+    flat. None for another document or a box that doesn't read.
+    """
+    kind = adapter._attempt(lambda: adapter._get_attr_or_call(doc, "GetType"))
+    if kind == 1:
+        part = _sw_type_info.flagged(doc, "IPartDoc")
+        raw = adapter._attempt(lambda: part.GetPartBox(True), default=None)
+    elif kind == 2:
+        assembly = _sw_type_info.flagged(doc, "IAssemblyDoc")
+        raw = adapter._attempt(lambda: assembly.GetBox(0), default=None)
+    else:
+        return None
+    box = _box_from_metres(raw, "box")
+    return box["size"] if box else None
+
+
 def _solid_bodies(adapter: Any, part: Any) -> list[Any] | None:
     """Return the part's solid bodies as wrapped ``IBody2`` dispatches.
 
@@ -1667,7 +1751,10 @@ def _newest_mate(adapter: Any, model: Any) -> Any:
     """The last mate under the assembly's ``MateGroup`` (the one just added).
 
     Mates are appended in tree order; a mate folder is entered one level
-    deep, as in :func:`_count_mates`.
+    deep, as in :func:`_count_mates`. ``add_mate`` calls this for every
+    mate, so the walk stops at the first entry whose type doesn't read as
+    text: that is no feature tree, and an object that answers every call
+    (a ``MagicMock`` model) would otherwise be walked 10,000 levels deep.
 
     Returns:
         Any: The mate's ``IFeature``, or None when there is none.
@@ -1680,9 +1767,10 @@ def _newest_mate(adapter: Any, model: Any) -> Any:
             lambda f=feature: _sw_type_info.flag_members(f, *_FEATURE_WALK_MEMBERS),
             default=0,
         )
-        if adapter._attempt(lambda f=feature: f.GetTypeName2(), default="") == (
-            "MateGroup"
-        ):
+        kind = adapter._attempt(lambda f=feature: f.GetTypeName2(), default="")
+        if not isinstance(kind, str):
+            return None
+        if kind == "MateGroup":
             newest = None
             for child in _sub_features(adapter, feature):
                 kind = str(
@@ -1731,6 +1819,25 @@ def _flip_mate(adapter: Any, model: Any, mate: Any) -> bool:
             lambda: mate.ModifyDefinition(data, model, _null_callout()), default=False
         )
     )
+
+
+def _mate_names(adapter: Any, mate: Any, mate_key: str) -> dict[str, Any]:
+    """The mate's tree ``name``, and a distance or angle mate's ``dimension``.
+
+    The dimension's name is the one ``set_dimension`` takes
+    (``inspection.feature_dimensions``: ``"D1@Distance1"``), so a mate's value
+    can be set per configuration. None for what can't be read.
+    """
+    from .inspection import feature_dimensions
+
+    name = (
+        adapter._attempt(lambda: mate.Name, default=None) if mate is not None else None
+    )
+    named: dict[str, Any] = {"name": name if isinstance(name, str) else None}
+    if mate_key in ("distance", "angle"):
+        found = feature_dimensions(adapter, mate) if mate is not None else []
+        named["dimension"] = found[0]["name"] if found else None
+    return named
 
 
 def _confirmation_or(result: AdapterResult[Any]) -> AdapterResult[Any]:
@@ -1930,6 +2037,7 @@ class SolidWorksIOMixin:
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a SolidWorks model file and set it as active on the adapter.
 
@@ -1946,12 +2054,22 @@ class SolidWorksIOMixin:
                 (``open_documents``), read in the same operation.
             summarize: Also put :func:`model_contents` of the opened document
                 in the metadata (``contents``).
+            missing_references: Check the file's references first
+                (``reference_check``; ``metadata["reference_check"]``):
+                ``"ask"`` refuses an open SolidWorks would wait on a host
+                that doesn't answer for, ``"skip"`` opens without looking for
+                what is missing, ``"search"`` opens as usual. None (internal
+                callers) checks nothing.
 
         Returns:
             AdapterResult[SolidWorksModel]: Model metadata for the opened document.
         """
         return self._open_document(
-            file_path, OPEN_SILENT, list_documents=list_documents, summarize=summarize
+            file_path,
+            OPEN_SILENT,
+            list_documents=list_documents,
+            summarize=summarize,
+            missing_references=missing_references,
         )
 
     async def open_model_read_only(
@@ -1960,6 +2078,7 @@ class SolidWorksIOMixin:
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a model read-only (``swOpenDocOptions_Silent | ReadOnly``).
 
@@ -1972,6 +2091,7 @@ class SolidWorksIOMixin:
             file_path: Path to a ``.sldprt``, ``.sldasm``, or ``.slddrw`` file.
             list_documents: As for :meth:`open_model`.
             summarize: As for :meth:`open_model`.
+            missing_references: As for :meth:`open_model`.
 
         Returns:
             AdapterResult[SolidWorksModel]: As :meth:`open_model`.
@@ -1981,6 +2101,7 @@ class SolidWorksIOMixin:
             OPEN_SILENT | OPEN_READ_ONLY,
             list_documents=list_documents,
             summarize=summarize,
+            missing_references=missing_references,
         )
 
     def _open_document(
@@ -1990,6 +2111,7 @@ class SolidWorksIOMixin:
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a file with ``OpenDoc6`` ``options`` and make it the active document.
 
@@ -1998,6 +2120,7 @@ class SolidWorksIOMixin:
             options: ``swOpenDocOptions_e`` flags.
             list_documents: See :meth:`open_model`.
             summarize: See :meth:`open_model`.
+            missing_references: See :meth:`open_model`.
 
         Returns:
             AdapterResult[SolidWorksModel]: Model metadata for the opened
@@ -2073,9 +2196,8 @@ class SolidWorksIOMixin:
                 },
             )
 
-        def _open() -> SolidWorksModel:
-            """Open the model document."""
-            doc_type, model_type = _kind()
+        def _open_doc6(doc_type: Any) -> Any:
+            """``OpenDoc6`` with ``options``; raise when it opens nothing."""
             app = adapter.swApp
             variant_ctor = getattr(getattr(win32com, "client", None), "VARIANT", None)
             vt_byref = int(getattr(pythoncom, "VT_BYREF", 0))
@@ -2089,6 +2211,39 @@ class SolidWorksIOMixin:
             model = app.OpenDoc6(resolved_path, doc_type, options, "", errors, warnings)
             if not model:
                 raise Exception(f"Failed to open model: {resolved_path}")
+            return model
+
+        def _open() -> SolidWorksModel | _reference_check.Refused:
+            """Open the model document, its references checked first when asked."""
+            doc_type, model_type = _kind()
+            if missing_references is None:
+                return _describe(_open_doc6(doc_type), doc_type, model_type)
+            _references.reachable_file(resolved_path)
+            found = adapter._attempt(
+                lambda: _reference_check.check(adapter, resolved_path)
+            )
+            if found is None:
+                # Unreadable (not a SolidWorks file, say): open as before.
+                return _describe(_open_doc6(doc_type), doc_type, model_type)
+            extra["reference_check"] = found
+            refused = _reference_check.refusal(
+                found, None if missing_references == "ask" else missing_references
+            )
+            if refused is not None:
+                return _reference_check.Refused(refused, found)
+            if missing_references != "skip" or not (
+                _reference_check.stalls(found) or found["missing"]
+            ):
+                return _describe(_open_doc6(doc_type), doc_type, model_type)
+            model, outcome = _reference_check.open_skipping(
+                adapter,
+                resolved_path,
+                int(doc_type),
+                bool(options & OPEN_READ_ONLY),
+                found,
+                lambda: _open_doc6(doc_type),
+            )
+            found["skipped"] = outcome
             return _describe(model, doc_type, model_type)
 
         def _open_anyway() -> SolidWorksModel:
@@ -2109,6 +2264,13 @@ class SolidWorksIOMixin:
             AdapterResult[SolidWorksModel],
             adapter._handle_com_operation("open_model", _open),
         )
+        if result.is_success and isinstance(result.data, _reference_check.Refused):
+            return AdapterResult(
+                status=AdapterResultStatus.ERROR,
+                error=result.data.message,
+                data={"reference_check": result.data.found},
+                execution_time=result.execution_time,
+            )
         dialog = _dialog_of(result)
         if dialog is None:
             return cast(AdapterResult[SolidWorksModel], with_metadata(result, extra))
@@ -2127,6 +2289,7 @@ class SolidWorksIOMixin:
         overwrite_modified_references: bool = False,
         *,
         list_documents: bool = False,
+        list_used: bool = False,
     ) -> AdapterResult[Any]:
         """Close the current SolidWorks model and optionally save first.
 
@@ -2139,6 +2302,10 @@ class SolidWorksIOMixin:
             list_documents: Also put the documents still open (see
                 :func:`open_documents`) in the metadata, read in the same
                 operation.
+            list_used: Also put the files an assembly holds as components
+                (``loaded_documents.used_paths``, read before it closes) in
+                ``metadata["used_documents"]``, for
+                ``close_leftover_documents``.
 
         Returns:
             AdapterResult[Any]: Result of the close operation; a
@@ -2176,6 +2343,8 @@ class SolidWorksIOMixin:
                 )
                 if isinstance(outcome, saving.NeedsConfirmation):
                     return outcome
+            if list_used:
+                extra["used_documents"] = _loaded.used_paths(adapter, model)
             title = adapter._get_attr_or_call(model, "GetTitle")
             path = _loaded._text(adapter, model, "GetPathName")
             own = _loaded.normalize(path) if path else f"<{title}>"
@@ -2469,17 +2638,30 @@ class SolidWorksIOMixin:
             adapter._handle_com_operation("create_drawing", _create),
         )
 
-    async def get_dimension(self, name: str) -> AdapterResult[dict[str, Any]]:
+    async def get_dimension(
+        self, name: str, configurations: str | list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Read a named model dimension: mm for a length, degrees for an angle.
 
         Args:
             name: Fully-qualified dimension name.
+            configurations: Also read it in these configurations (``"this"``,
+                ``"all"`` or names; ``configurations.read_dimension``).
 
         Returns:
-            AdapterResult[dict[str, Any]]: ``value``, ``units`` (``mm``, ``deg``
-            or ``count``) and ``kind`` (``length``, ``angle`` or ``count``).
+            AdapterResult[dict[str, Any]]: ``value``, ``units`` (``mm``,
+            ``deg``, ``count``, or None for a number) and ``kind``
+            (``length``, ``angle``, ``count`` or ``number``:
+            :func:`dimension_kind`); with ``configurations``,
+            ``by_configuration`` (each one's value).
         """
+        from . import configurations as configs
+
         adapter = self._adapter(self)
+        try:
+            scope = configs.read_scope(configurations)
+        except ValueError as exc:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
         if not adapter.currentModel:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR, error="No active model"
@@ -2500,11 +2682,20 @@ class SolidWorksIOMixin:
                 )
             if value is None:
                 raise Exception(f"Failed to read dimension '{name}'")
-            return {
+            read = {
                 "value": from_system_value(float(value), kind, factor),
                 "units": unit,
                 "kind": kind,
             }
+            if scope is not None:
+                values = configs.read_dimension(
+                    adapter, adapter.currentModel, dimension, scope
+                )
+                read["by_configuration"] = {
+                    config: None if v is None else from_system_value(v, kind, factor)
+                    for config, v in values.items()
+                }
+            return read
 
         return cast(
             AdapterResult[dict[str, Any]],
@@ -2512,27 +2703,39 @@ class SolidWorksIOMixin:
         )
 
     async def set_dimension(
-        self, name: str, value: float
+        self, name: str, value: float, configurations: str | list[str] | None = None
     ) -> AdapterResult[dict[str, Any]]:
         """Set a named model dimension and rebuild.
 
-        The unit follows what the dimension measures (``IDimension.GetType``):
-        millimetres for a length, degrees for an angle, and a whole number for
-        a count such as a pattern's instances. Before, every value was taken as
-        millimetres, so a count of 2 became 0.002 and 180 degrees 0.18 rad.
+        The unit follows what the dimension measures (:func:`dimension_kind`):
+        millimetres for a length, degrees for an angle, a whole number for a
+        count such as a pattern's instances, and the number itself for one
+        with no unit (a thread's revolutions). Before, every value was taken
+        as millimetres, so a count of 2 became 0.002 and 180 degrees 0.18 rad.
 
         Args:
             name: Fully-qualified dimension name.
             value: The new value, in the dimension's unit.
+            configurations: Where: ``"this"``, ``"all"`` or names, written with
+                ``SetSystemValue3`` (``configurations.set_dimension``). None
+                sets ``SystemValue`` as before.
 
         A dimension an equation sets is refused before anything is written
         (``equations.driven_map``): the message names the equation.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``old_value``, ``new_value`` (read
-            back after the rebuild), ``units`` and ``kind``.
+            back after the rebuild), ``units`` and ``kind``; with
+            ``configurations``, also ``configurations`` (those reached) and
+            ``by_configuration`` (each one's value after).
         """
+        from . import configurations as configs
+
         adapter = self._adapter(self)
+        try:
+            scope = configs.read_scope(configurations)
+        except ValueError as exc:
+            return AdapterResult(status=AdapterResultStatus.ERROR, error=str(exc))
         if not adapter.currentModel:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR, error="No active model"
@@ -2563,6 +2766,33 @@ class SolidWorksIOMixin:
             # SetValue3 has gen_py parameter mapping issues on SW 2025.
             # SystemValue (metres, radians or the count) is reliable.
             target = float(round(value)) if kind == "count" else value * factor
+            if scope is not None:
+                values = configs.set_dimension(
+                    adapter, adapter.currentModel, dimension, name, target, scope
+                )
+                by_configuration = {
+                    config: None if v is None else from_system_value(v, kind, factor)
+                    for config, v in values.items()
+                }
+                read_back = next(
+                    (v for v in by_configuration.values() if v is not None), None
+                )
+                return {
+                    "old_value": (
+                        None
+                        if before is None
+                        else from_system_value(before, kind, factor)
+                    ),
+                    "new_value": (
+                        from_system_value(target, kind, factor)
+                        if read_back is None
+                        else read_back
+                    ),
+                    "units": unit,
+                    "kind": kind,
+                    "configurations": list(values),
+                    "by_configuration": by_configuration,
+                }
             adapter._attempt(
                 lambda: setattr(dimension, "SystemValue", target),
                 default=None,
@@ -2583,8 +2813,9 @@ class SolidWorksIOMixin:
                 after, target, rel_tol=1e-9, abs_tol=1e-12
             ):
                 kept = from_system_value(after, kind, factor)
+                shown = f"{kept:g} {unit}" if unit else f"{kept:g}"
                 raise Exception(
-                    f"SolidWorks kept dimension '{name}' at {kept:g} {unit}, not "
+                    f"SolidWorks kept dimension '{name}' at {shown}, not "
                     f"{value:g}: it may be a driven (reference) dimension, or "
                     "set by an equation or a design table."
                 )
@@ -3082,17 +3313,24 @@ class SolidWorksIOMixin:
         """List all configuration names on the active model.
 
         Returns:
-            AdapterResult[list[str]]: Configuration names, or empty list when unavailable.
+            AdapterResult[list[str]]: Configuration names, or empty list when
+            unavailable; ``metadata["active"]`` is the active one
+            (``ConfigurationManager.ActiveConfiguration.Name``, None when
+            unreadable).
         """
+        from .configurations import active_of
+
         adapter = self._adapter(self)
         if not adapter.currentModel:
             return AdapterResult(
                 status=AdapterResultStatus.ERROR,
                 error="No active model",
             )
+        active: dict[str, str | None] = {}
 
         def _list() -> list[str]:
             """List configurations."""
+            active["active"] = active_of(adapter, adapter.currentModel)
             raw_names = getattr(adapter.currentModel, "GetConfigurationNames", None)
             names = raw_names() if callable(raw_names) else raw_names
             if names is None:
@@ -3114,10 +3352,13 @@ class SolidWorksIOMixin:
                 return [str(active_name)]
             return []
 
-        return cast(
+        result = cast(
             AdapterResult[list[str]],
             adapter._handle_com_operation("list_configurations", _list),
         )
+        if result.is_success:
+            result.metadata = {**(result.metadata or {}), **active}
+        return result
 
     async def get_mass_properties(self) -> AdapterResult[MassProperties]:
         """Get mass properties for the active model.
@@ -3841,10 +4082,12 @@ class SolidWorksIOMixin:
                 )
 
             flipped = None
+            # The mate just added: its tree name, for suppress_feature, and a
+            # distance or angle mate's dimension, for set_dimension.
+            newest = _newest_mate(adapter, model)
             if mate_key in ("distance", "angle"):
                 flipped = False
                 if flip:
-                    newest = _newest_mate(adapter, model)
                     flipped = newest is not None and _flip_mate(adapter, model, newest)
                     adapter._attempt(lambda: model.EditRebuild3(), default=None)
 
@@ -3858,7 +4101,9 @@ class SolidWorksIOMixin:
             # not the same as "nothing moved" - report it as unknown rather
             # than as a negative result the caller would read as fact.
             comparable = bool(transforms_before and transforms_after)
+            named = _mate_names(adapter, newest, mate_key)
             return {
+                **named,
                 "mate_type": mate_key,
                 "alignment": align_key,
                 "components": [component_a, component_b],

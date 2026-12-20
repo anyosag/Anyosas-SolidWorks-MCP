@@ -30,6 +30,7 @@ RELATION_NAME_MAP: dict[str, int] = {
     "coincident": 9,
     "concentric": 10,
     "symmetric": 11,  # swConstraintType_SYMMETRIC — requires entity3 (centerline)
+    "midpoint": 12,  # swConstraintType_ATMIDDLE: a point at a line's middle
     "equal": 14,  # swConstraintType_SAMELENGTH
     "fix": 17,  # swConstraintType_FIXED
     "collinear": 27,  # swConstraintType_COLINEAR (single-l spelling)
@@ -1838,8 +1839,8 @@ def _add_sketch_constraint_impl(
 
     Supported ``relation_type`` strings (case-insensitive): ``"horizontal"``,
     ``"vertical"``, ``"parallel"``, ``"perpendicular"``, ``"tangent"``,
-    ``"coincident"``, ``"concentric"``, ``"equal"``, ``"symmetric"``,
-    ``"collinear"``, ``"fix"``.
+    ``"coincident"``, ``"concentric"``, ``"midpoint"``, ``"equal"``,
+    ``"symmetric"``, ``"collinear"``, ``"fix"``.
 
     ``"symmetric"`` is the only relation that takes a third entity
     (``entity3`` — the centerline of symmetry). All other relations reject
@@ -2005,12 +2006,21 @@ def relation_targets(
     the line; SolidWorks accepted the curve itself and did nothing (a circle
     and a centreline on SW 2026 SP4.1). A full circle coincident with a point
     (the origin, say) ties its centre to the point too; an arc and a point
-    keep SolidWorks' meaning, the point on the arc.
+    keep SolidWorks' meaning, the point on the arc. A midpoint takes a point,
+    and a full circle has no middle of its own, so a circle given to one is
+    its centre.
 
     Raises:
         Exception: A reference names nothing (``sketch_points.resolve``).
     """
     targets = [sketch_points.resolve(adapter, ref) for ref in refs]
+    if relation == "midpoint":
+        return [
+            sketch_points.as_centre(adapter, target)
+            if target.kind == "circle"
+            else target
+            for target in targets
+        ]
     if relation != "coincident" or len(targets) != 2:
         return targets
 

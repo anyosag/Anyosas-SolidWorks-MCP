@@ -7,13 +7,14 @@ and reference management.
 import os
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastmcp import FastMCP
 from pydantic import Field, field_validator
 
 from ..adapters.base import SolidWorksAdapter
 from ..adapters.solidworks.feature_editing import INSTANT3D
+from ..adapters.solidworks.importing import FORMATS, MAX_TRIANGLES, format_of
 from ..utils.feature_tree_classifier import (
     build_component_tree,
     classify_feature_tree_snapshot,
@@ -24,6 +25,7 @@ from .tool_boundary import (
     InvalidInputError,
     ToolOperationError,
     UnsupportedOperationError,
+    normalize_input,
     require_capability,
     require_success,
     with_tool_boundary,
@@ -254,6 +256,34 @@ class PackAndGoInput(CompatInput):
     )
 
 
+class ManageConfigurationsInput(CompatInput):
+    """Input schema for adding, activating, renaming and deleting configurations.
+
+    Attributes:
+        action (str): add, activate, rename or delete.
+        name (str): The configuration.
+        new_name (str | None): Its new name, for rename.
+    """
+
+    action: Literal["add", "activate", "rename", "delete"] = Field(
+        description=(
+            "add (a copy of the active configuration, made active), activate, "
+            "rename or delete"
+        )
+    )
+    name: str = Field(description='The configuration, e.g. "Pressed"')
+    new_name: str | None = Field(default=None, description="Its new name, for rename")
+
+    def model_post_init(self, __context: Any) -> None:
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError("name is required")
+        if self.action == "rename" and not (self.new_name or "").strip():
+            raise ValueError("rename needs new_name")
+        if self.action != "rename" and self.new_name is not None:
+            raise ValueError("new_name is for rename only")
+
+
 class ListReferencesInput(CompatInput):
     """Input schema for listing a file's references.
 
@@ -341,10 +371,10 @@ class ListFeaturesInput(CompatInput):
     )
     max_assembly_depth: int = Field(
         default=2,
+        ge=0,
         description=(
-            "For Assembly documents, how many levels of sub-assembly to "
-            "recurse into when flattening component features. Ignored for "
-            "Part documents."
+            "For an assembly, how many levels of components to list: 0 its own "
+            "tree only, 1 adds its components' features. Ignored for a part"
         ),
     )
     include_standard: bool = Field(
@@ -645,6 +675,130 @@ class EditSaveBodiesInput(CompatInput):
         """The changes given, by name."""
         names = ("files", "assembly_path", "consume_body", "copy_custom_properties")
         return {n: getattr(self, n) for n in names if getattr(self, n) is not None}
+
+
+#: ``import_model``'s ``into``, to the adapter's: a new part, or the active one.
+IMPORT_INTO: dict[str, str | None] = {
+    "new_part": None,
+    "active_part": "part",
+    "active_assembly": "assembly",
+}
+#: An STL solid whose volume is off the mesh's by more than this share is reported.
+MESH_VOLUME_SHARE = 0.01
+
+
+class ImportModelInput(CompatInput):
+    """Input schema for importing a STEP, IGES, Parasolid or STL file.
+
+    Attributes:
+        file_path (str): The file.
+        into (str): A new part, or the active part or assembly.
+        save_path (str | None): The .SLDPRT, or its folder.
+        overwrite (bool): Replace a .SLDPRT already there.
+        at_mm (list[float] | None): Where an insert's origin goes.
+        stl_units (str): The unit an STL's numbers are in.
+        stl_kind (str): The body an STL makes.
+        max_triangles (int): The largest STL solid or surface.
+    """
+
+    file_path: str = Field(
+        description="The file: .step/.stp, .igs/.iges, .x_t/.x_b or .stl"
+    )
+    into: Literal["new_part", "active_part", "active_assembly"] = Field(
+        default="new_part",
+        description="new_part opens it; active_part adds its bodies; "
+        "active_assembly adds a component",
+    )
+    save_path: str | None = Field(
+        default=None,
+        description="The .SLDPRT to write, or its folder; beside the file when omitted",
+    )
+    overwrite: bool = Field(default=False, description="Replace a .SLDPRT there")
+    at_mm: list[float] | None = Field(
+        default=None,
+        min_length=3,
+        max_length=3,
+        description="Into the active part or assembly: its origin's place [x, y, z]",
+    )
+    stl_units: Literal["mm", "cm", "m", "in", "ft"] = Field(
+        default="mm", description="STL: the unit of its numbers (STL has none)"
+    )
+    stl_kind: Literal["solid", "surface", "graphics"] = Field(
+        default="solid", description="STL: the body to make; graphics has no volume"
+    )
+    max_triangles: int = Field(
+        default=MAX_TRIANGLES,
+        ge=1,
+        le=1_000_000,
+        description="STL: refuse a bigger mesh as a solid or surface",
+    )
+
+    def model_post_init(self, __context: Any) -> None:
+        """Refuse a blank path, an unknown format, or a place for a new part."""
+        self.file_path = self.file_path.strip()
+        if not self.file_path:
+            raise ValueError("file_path is required")
+        if format_of(self.file_path) is None:
+            raise ValueError(
+                f"file_path must end in one of {', '.join(sorted(FORMATS))}"
+            )
+        if self.at_mm is not None and self.into == "new_part":
+            raise ValueError("at_mm is for into active_part or active_assembly")
+
+
+def imported_features(rows: Any) -> list[dict[str, Any]]:
+    """The imported document's own features: its tree without the standard items."""
+    if not isinstance(rows, list):
+        return []
+    return [
+        {"name": row.get("name"), "type": row.get("type")}
+        for row in _drop_standard_items([r for r in rows if isinstance(r, dict)])
+    ]
+
+
+def import_warnings(data: dict[str, Any], stl_kind: str) -> list[str]:
+    """What an import's result says to look at: no solid, a volume off the mesh's."""
+    counts = data.get("body_counts") or {}
+    solids, surfaces = counts.get("solid", 0), counts.get("surface", 0)
+    stl = data.get("stl")
+    warnings = []
+    if stl is not None and stl_kind == "graphics":
+        warnings.append(
+            "A graphics body has no faces or volume to measure, cut or mate to; "
+            "import with stl_kind 'solid' for that."
+        )
+    elif not solids and surfaces:
+        warnings.append(
+            f"It came in as {surfaces} surface bodies and no solid: its surfaces "
+            "did not knit into one."
+            if stl is None or stl_kind == "solid"
+            else f"It came in as {surfaces} surface bodies."
+        )
+    elif not solids:
+        warnings.append("SolidWorks made no solid or surface body of it.")
+    mesh = (stl or {}).get("mesh") or {}
+    if stl is not None and stl_kind == "solid" and solids:
+        expected, got = mesh.get("volume_mm3"), data.get("volume_mm3")
+        if (
+            isinstance(expected, int | float)
+            and isinstance(got, int | float)
+            and abs(got - expected) > MESH_VOLUME_SHARE * max(abs(expected), 1e-9)
+        ):
+            warnings.append(
+                f"The solid holds {got} mm3 but the mesh {expected} mm3 in "
+                f"{stl.get('units')}: check the units, or the mesh."
+            )
+    if stl is not None and mesh.get("closed") is False and stl_kind == "solid":
+        warnings.append(
+            f"The mesh is open ({mesh.get('open_edges')} open edges), so it "
+            "may not make a closed solid."
+        )
+    if data.get("settings_restored") is False:
+        warnings.append(
+            "Some import options could not be put back; check Tools > Options > "
+            "Import in SolidWorks."
+        )
+    return warnings
 
 
 async def register_file_management_tools(
@@ -1123,7 +1277,8 @@ async def register_file_management_tools(
         planes every tree has, `types` keeps only some kinds (e.g. ["Extrusion",
         "Cut", "Fillet"]) and `last` only the newest N; they apply in that order.
         For an assembly it also lists each component's features, down to
-        `max_assembly_depth` levels. Needs: an open part or assembly. Read-only.
+        `max_assembly_depth` levels (0: the assembly's own tree only). Needs: an
+        open part or assembly. Read-only.
         Returns: `features` (each with `name`, `type`, `suppressed` and, in an
         assembly, `component`), `count`, `total` (before the filters) and, when
         components are listed, `assembly_tree`, the same list grouped by component.
@@ -1257,11 +1412,11 @@ async def register_file_management_tools(
 
     @mcp.tool()
     async def list_configurations() -> dict[str, Any]:
-        """List the names of the active model's configurations.
+        """List the names of the active model's configurations, and which one is active.
 
-        Use it to see which configurations a part or assembly has. Needs: an open part
-        or assembly. Read-only. Returns: `configurations` (names) and `count`.
-        `get_model_info` says which one is active.
+        Use it to see which configurations a part or assembly has; change them with
+        `manage_configurations`. Needs: an open part or assembly. Read-only. Returns:
+        `configurations` (names), `count` and `active` (null when unreadable).
         """
         require_capability(
             adapter,
@@ -1270,10 +1425,59 @@ async def register_file_management_tools(
         )
         result = await adapter.list_configurations()
         require_success(result, "Failed to list configurations")
+        metadata = result.metadata if isinstance(result.metadata, dict) else {}
         return {
             "status": "success",
             "configurations": result.data or [],
             "count": len(result.data or []),
+            "active": metadata.get("active"),
+            "execution_time": result.execution_time,
+        }
+
+    @mcp.tool()
+    async def manage_configurations(
+        input_data: ManageConfigurationsInput,
+    ) -> dict[str, Any]:
+        """Add, activate, rename or delete a configuration of the active part or assembly.
+
+        Use it to keep variants in one file, such as an assembly at rest and pressed:
+        `add` copies the active configuration and activates the copy; then change
+        values with `set_dimension` or `suppress_feature` and their
+        `configurations`. SolidWorks can't delete the active configuration. Needs: an
+        open part or assembly. Changes: the model's configurations. Returns: `data`
+        with `configuration`, `active`, `previously_active` and `configurations`.
+
+        Args:
+            input_data: `action` and `name` are required; `new_name` for rename.
+
+        Returns:
+            dict[str, Any]: The configurations afterwards.
+        """
+        input_data = _coerce_input(ManageConfigurationsInput, input_data)
+        require_capability(
+            adapter,
+            "manage_configurations",
+            "Active adapter does not support manage_configurations",
+        )
+        result = await adapter.manage_configurations(
+            input_data.action, input_data.name, input_data.new_name
+        )
+        require_success(result, f"Failed to {input_data.action} the configuration")
+        data = result.data if isinstance(result.data, dict) else {}
+        done = {
+            "add": "Added",
+            "activate": "Activated",
+            "rename": "Renamed",
+            "delete": "Deleted",
+        }[input_data.action]
+        message = f"{done} configuration {input_data.name}"
+        if input_data.action == "rename":
+            message += f" to {data.get('configuration')}"
+        message += f"; {data.get('active')} is active"
+        return {
+            "status": "success",
+            "message": message,
+            "data": data,
             "execution_time": result.execution_time,
         }
 
@@ -1664,11 +1868,13 @@ async def register_file_management_tools(
         Use it to see what a file needs before opening, moving or sending it, and
         which references are broken: each says whether its file is still there and,
         when it isn't, whether a file of that name sits beside the referencing
-        file, where SolidWorks would find it. To move or rename a file and keep
-        its users working, use `move_document`. Needs: SolidWorks running and the
-        file on disk; it doesn't have to be open. Read-only. Returns: `data` with
-        `file`, `references` (each with `name`, `path` as saved in the file, `type`,
-        `exists`, `read_only` or `found_beside`), `count` and `missing`.
+        file, where SolidWorks would find it. A file on a network host that
+        doesn't answer is never looked at (`exists` null, `host_unreachable`). To
+        move or rename a file and keep its users working, use `move_document`.
+        Needs: SolidWorks running and the file on disk; it doesn't have to be open.
+        Read-only. Returns: `data` with `file`, `references` (each with `name`,
+        `path` as saved in the file, `type`, `exists`, `read_only` or
+        `found_beside`), `count`, `missing`, `unreachable` and `unreachable_hosts`.
 
         Args:
             input_data: The file. `file_path` is required; `traverse` is off.
@@ -1688,15 +1894,27 @@ async def register_file_management_tools(
         require_success(result, context="Failed to list references")
         data = result.data if isinstance(result.data, dict) else {}
         missing = data.get("missing") or []
-        return {
+        unreachable = data.get("unreachable") or []
+        hosts = ", ".join(f"\\\\{h}" for h in data.get("unreachable_hosts") or [])
+        reply: dict[str, Any] = {
             "status": "success",
             "message": (
                 f"{data.get('count', 0)} reference(s)"
-                + (f", {len(missing)} missing" if missing else ", all found")
+                + (f", {len(missing)} missing" if missing else "")
+                + (f", {len(unreachable)} on {hosts}" if unreachable else "")
+                + ("" if missing or unreachable else ", all found")
             ),
             "data": data,
             "execution_time": result.execution_time,
         }
+        if unreachable:
+            reply["warning"] = (
+                f"{hosts} didn't answer, so {len(unreachable)} file(s) there were "
+                "not looked at. Opening this file would make SolidWorks wait on "
+                "each, about 220 s: open_model refuses it unless "
+                "missing_references is 'skip' (open without them) or 'search'."
+            )
+        return reply
 
     @mcp.tool()
     async def move_document(input_data: MoveDocumentInput) -> dict[str, Any]:
@@ -2060,5 +2278,84 @@ async def register_file_management_tools(
             reply["warning"] = " ".join(notes)
         return _with_open_warning(reply, result)
 
-    tool_count = 24  # Total number of registered tools in this module
+    @mcp.tool()
+    async def import_model(input_data: ImportModelInput) -> dict[str, Any]:
+        """Import a STEP, IGES, Parasolid or STL file as a new part, as bodies of the active part, or as a component.
+
+        Use it to bring a supplier's model in as a reference. It is saved as a
+        .SLDPRT (beside the file unless `save_path`; one there is kept unless
+        `overwrite`), with 3D Interconnect off and an assembly made one multibody
+        part. STL has no units: give `stl_units` (mm). An STL is read first, and a
+        solid or surface of over `max_triangles` triangles refused. Changes:
+        writes the .SLDPRT and opens it, or inserts it (`insert_part`,
+        `insert_component`). Returns: `data` with `file_path`, `bodies` (`kind`,
+        `volume_mm3` or `area_mm2`), `body_counts`, `volume_mm3`, `features`,
+        `stl` (`units`, `mesh`), and `inserted` or `component`.
+
+        Args:
+            input_data: The import. `file_path` is required.
+
+        Returns:
+            dict[str, Any]: The part written and what it holds.
+        """
+        input_data = normalize_input(input_data, ImportModelInput)
+        require_capability(
+            adapter, "import_model", "The active adapter can't import files."
+        )
+        into = IMPORT_INTO[input_data.into]
+        result = await adapter.import_model(
+            input_data.file_path,
+            input_data.save_path,
+            into=into,
+            overwrite=input_data.overwrite,
+            stl_units=input_data.stl_units,
+            stl_kind=input_data.stl_kind,
+            max_triangles=input_data.max_triangles,
+        )
+        require_success(result, context="Failed to import the file")
+        data = dict(result.data or {})
+        data["features"] = imported_features(data.get("features"))
+        warnings = import_warnings(data, input_data.stl_kind)
+        path = str(data.get("file_path"))
+        elapsed = result.execution_time or 0.0
+        if into is not None:
+            if into == "part":
+                inserted = await adapter.insert_part(path, None, input_data.at_mm)
+                what, key = "inserting its bodies", "inserted"
+            else:
+                x, y, z = input_data.at_mm or [0.0, 0.0, 0.0]
+                inserted = await adapter.insert_component(path, x, y, z)
+                what, key = "inserting it as a component", "component"
+            if not inserted.is_success:
+                raise ToolOperationError(
+                    f"Imported {input_data.file_path} as {path}, but {what} "
+                    f"failed: {inserted.error}",
+                    inserted.execution_time,
+                    {"import": data},
+                )
+            data[key] = inserted.data
+            elapsed += inserted.execution_time or 0.0
+            added = inserted.data if isinstance(inserted.data, dict) else {}
+            if (added.get("placement") or {}).get("placed") is False:
+                warnings.append(
+                    "The component is in the assembly, but its origin could not "
+                    "be put where asked; mate it into place."
+                )
+        counts = data.get("body_counts") or {}
+        units = f", read as {input_data.stl_units}" if data.get("stl") else ""
+        reply: dict[str, Any] = {
+            "status": "success",
+            "message": (
+                f"Imported {Path(input_data.file_path).name} as {path}: "
+                f"{counts.get('solid', 0)} solid and {counts.get('surface', 0)} "
+                f"surface bodies{units}"
+            ),
+            "data": data,
+            "execution_time": elapsed,
+        }
+        if warnings:
+            reply["warning"] = " ".join(warnings)
+        return _with_open_warning(reply, result)
+
+    tool_count = 26  # Total number of registered tools in this module
     return tool_count

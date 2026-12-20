@@ -17,7 +17,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.tools import ToolResult
 
 from solidworks_mcp.adapters.mock_adapter import MockSolidWorksAdapter
-from solidworks_mcp.tools import export
+from solidworks_mcp.tools import automation, export
 from solidworks_mcp.tools.automation import register_automation_tools
 from solidworks_mcp.tools.export import register_export_tools
 from solidworks_mcp.tools.sketching import register_sketching_tools
@@ -115,6 +115,57 @@ async def test_a_direct_call_gets_the_reply_alone(
 
     assert type(result) is dict
     assert result["warnings"] == []
+
+
+async def test_a_summary_step_gives_its_file_and_the_checks_verdict_once(
+    server: FastMCP, no_waits: None, tmp_path: Path
+) -> None:
+    """GlauCO: each export_image step was ~250 tokens, path and size twice."""
+    run = await _run(server)
+    steps = _shots(tmp_path, False, False)
+    path = str(tmp_path / "shot0.png")
+
+    summary = await run({"steps": steps})
+    full = await run({"steps": steps, "detail": "full"})
+
+    assert summary["status"] == "success", summary
+    first = summary["steps"][0]
+    assert first == {
+        "index": 0,
+        "tool": "export_image",
+        "status": "success",
+        "message": f"Exported image: {path}",
+        "file_check": {"format_ok": True, "size_px": "1x1"},
+        "execution_time": first["execution_time"],
+    }
+    entry = {key: first[key] for key in ("index", "tool", "status", "message")}
+    before = automation._summary(entry, full["steps"][0]["result"])
+    assert str(before).count(path.replace("\\", "\\\\")) == 3
+    assert len(str(first)) * 2 < len(str(before))
+
+
+def test_an_image_summary_keeps_its_own_warning_and_leaves_out_an_unread_size() -> None:
+    entry = {
+        "index": 4,
+        "tool": "export_image",
+        "status": "success",
+        "message": "Exported image: a.tif",
+    }
+    reply = {
+        **entry,
+        "data": {"file_path": "a.tif", "dimensions": "unknown"},
+        "file_check": {"file_path": "C:\\a.tif", "format_ok": True, "format": "TIFF"},
+        "execution_time": 0.5,
+    }
+
+    summary = automation._image_summary(entry, reply, "The section stayed on.")
+
+    assert summary == {
+        **entry,
+        "file_check": {"format_ok": True, "file_path": "C:\\a.tif"},
+        "execution_time": 0.5,
+        "warning": "The section stayed on.",
+    }
 
 
 async def test_a_picture_too_big_to_send_is_a_warning(

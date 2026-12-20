@@ -39,6 +39,7 @@ from .solidworks import (
     feature_editing,
     feature_pane,
     limits,
+    raw_dispatch,
     saving,
     stl_settings,
     view_matrix,
@@ -46,13 +47,23 @@ from .solidworks import (
     visibility,
     zoom_box,
 )
+from .solidworks.appearance import SolidWorksAppearanceMixin
 from .solidworks.automation_signal import AutomationSignal
 from .solidworks.com_utils import clear_selection
-from .solidworks.dialogs import DialogInfo, DialogWatchdog
+from .solidworks.component_replace import SolidWorksComponentReplaceMixin
+from .solidworks.configurations import SolidWorksConfigurationsMixin
+from .solidworks.dialogs import (
+    DialogInfo,
+    DialogWatchdog,
+    low_memory_dialog,
+    read_accessible,
+)
 from .solidworks.equations import SolidWorksEquationsMixin
 from .solidworks.features import _null_callout, _select_feature_by_name
 from .solidworks.file_ledger import FileLedger, ledger_path
+from .solidworks.helix import SolidWorksHelixMixin
 from .solidworks.holes import SolidWorksHolesMixin
+from .solidworks.importing import SolidWorksImportMixin
 from .solidworks.instances import (
     AUTO,
     PINNED,
@@ -64,7 +75,7 @@ from .solidworks.instances import (
     instance_choice,
     pinned_message,
 )
-from .solidworks.io import activate_doc
+from .solidworks.io import activate_doc, model_size_mm
 from .solidworks.loaded_documents import SolidWorksLoadedDocumentsMixin
 from .solidworks.reference_geometry import SolidWorksReferenceGeometryMixin
 from .solidworks.save_bodies import SolidWorksSaveBodiesMixin
@@ -205,9 +216,13 @@ _DOCUMENT_OPERATIONS = frozenset(
         "create_part",
         "create_technical_drawing",
         "edit_save_bodies",
+        "import_for_insert",
+        "import_model",
         "insert_part",
         "open_model",
         "pack_and_go_assembly",
+        # Loads the new file and makes the assembly active again.
+        "replace_component",
         "resplit_bodies",
         "save_body_as_part",
         "standard_drawing_views",
@@ -233,7 +248,10 @@ def _settle_seconds(variable: str, default: float) -> float:
 _READ_ONLY_OPERATIONS = frozenset(
     {
         "body_clearance",
+        "cross_section",
+        "enclosed_volume",
         "get_application_info",
+        "get_appearance",
         "get_custom_properties",
         "get_dimension",
         "get_feature_definition",
@@ -347,6 +365,8 @@ _DOCUMENT_CHOOSING_OPERATIONS = frozenset(
         "create_part",
         "create_technical_drawing",
         "get_application_info",
+        # Opens a new document; into the active one is "import_for_insert".
+        "import_model",
         "list_loaded_documents",
         "list_open_documents",
         # Work on files on disk, not on the active document.
@@ -378,6 +398,7 @@ _SELECTION_CLEARING_OPERATIONS = frozenset(
         "create_axis_through",
         "create_cut_extrude",
         "create_extrusion",
+        "create_helix",
         "create_loft",
         "create_plane_through",
         "create_reference_plane",
@@ -395,6 +416,7 @@ _SELECTION_CLEARING_OPERATIONS = frozenset(
         "move_copy_body",
         "pattern_circular",
         "pattern_linear",
+        "replace_component",
         "resplit_bodies",
         "save_body_as_part",
         "split_body",
@@ -1237,8 +1259,10 @@ class _ComSessionCoordinator:
         """Drop the document and sketch handles of a SolidWorks that has exited.
 
         Every handle into the old process goes: the documents, the sketch and
-        its entities, and the edge index (edges of a document there).
+        its entities, the edge index (edges of a document there), and the
+        type info ``raw_dispatch`` shares between wrappers.
         """
+        raw_dispatch.forget()
         adapter = self._adapter
         adapter.currentModel = None
         adapter.currentSketch = None
@@ -2312,14 +2336,18 @@ class _FeatureSelectionService:
 
         Args:
             include_suppressed: Include suppressed features when ``True``.
-            max_assembly_depth: Sub-assembly recursion budget. Ignored for
-                Part documents.
+            max_assembly_depth: How many levels of components to list: 0 is
+                the assembly's own tree alone (a GlauCO session's depth 0
+                still gave its parts' features, 259 rows), 1 adds its
+                components' features. Ignored for Part documents.
 
         Returns:
             list[dict[str, Any]]: Ordered, flattened feature descriptors.
         """
         document = self._adapter.currentModel
         features = self._list_document_features(document, include_suppressed)
+        if max_assembly_depth < 1:
+            return features
 
         # GetType resolves as a property (not a method) on some COM dispatch
         # instances - notably a freshly-fetched swApp.ActiveDoc, as opposed
@@ -2660,16 +2688,21 @@ class _FeatureSelectionService:
 class PyWin32Adapter(
     SolidWorksAnalysisMixin,
     SolidWorksBodiesMixin,
+    SolidWorksConfigurationsMixin,
     SolidWorksDrawingStandardMixin,
     SolidWorksDocumentationMixin,
     SolidWorksEquationsMixin,
     SolidWorksHolesMixin,
     SolidWorksThreadsMixin,
+    SolidWorksHelixMixin,
     SolidWorksSketchMixin,
     SolidWorksFeaturesMixin,
     SolidWorksSaveBodiesMixin,
+    SolidWorksImportMixin,
     SolidWorksLoadedDocumentsMixin,
     SolidWorksReferenceGeometryMixin,
+    SolidWorksAppearanceMixin,
+    SolidWorksComponentReplaceMixin,
     SolidWorksIOMixin,
     SolidWorksSelectionMixin,
     SolidWorksAdapter,
@@ -3134,6 +3167,11 @@ class PyWin32Adapter(
             busy = self._refuse_while_busy(operation_name)
             if busy is not None:
                 return busy
+            # A low-memory box can't be cancelled, and every command sent
+            # past it opens another (28 stacked, 2026-12-19); send none.
+            low = self._refuse_while_low_on_memory(operation_name)
+            if low is not None:
+                return low
             limits.begin(operation_name)
         keeper = self._keeper if outermost else None
         was_minimized = outermost and self._window_is_minimized()
@@ -3276,6 +3314,48 @@ class PyWin32Adapter(
                 "another program, or the user. Wait for it to finish and retry."
             ),
             execution_time=budget,
+        )
+
+    def _refuse_while_low_on_memory(
+        self, operation_name: str
+    ) -> AdapterResult[Any] | None:
+        """Refuse an operation while SolidWorks shows its low-memory box.
+
+        "Your system is running critically low on committed memory... Do you
+        want to continue?" (``SOLIDWORKS Design``, Yes and No) doesn't close
+        on Esc or ``WM_CLOSE``, so the dialog watchdog can't cancel it, and
+        SolidWorks opens one more for every command it refuses: 28 were
+        stacked on 2026-12-19. Found through Win32 (and UI Automation for its
+        text) only when a modal dialog has disabled SolidWorks' frame
+        (``dialogs.low_memory_dialog``); no COM call is made.
+
+        Args:
+            operation_name: The operation about to run.
+
+        Returns:
+            The ``solidworks_low_memory`` error quoting the box, with it in
+            ``data.dialog``; or ``None`` to run the operation.
+        """
+        window = self._window
+        if window is None:
+            return None
+        info = self._attempt(
+            lambda: low_memory_dialog(window, window._user32, read_accessible)
+        )
+        if info is None:
+            return None
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error=(
+                f"SolidWorks is low on memory and is showing {info.summary()}, "
+                f"so {operation_name} was not run: the server can't cancel that "
+                "box, and each command sent now opens another. Answer it in "
+                "SolidWorks (No is what SolidWorks recommends), free memory by "
+                "closing documents or other programs, or restarting SolidWorks, "
+                "and retry."
+            ),
+            data={"dialog": info.to_dict()},
+            execution_time=0.0,
         )
 
     def _solidworks_exited(self, *, probe: bool = False) -> bool:
@@ -4111,6 +4191,15 @@ class PyWin32Adapter(
                 if hide_components
                 else {}
             )
+            # A top or bottom view's model size, so the tool can say when a
+            # part lying flat in XY (modelled Z-up) is shown from its side.
+            size = (
+                model_size_mm(self, target_doc)
+                if custom_rows is None
+                and orientation in ("top", "bottom")
+                and up_axis == "y"
+                else None
+            )
 
             # Activate target_doc's own MDI window before capturing. Without
             # this, the screenshot renders whatever document
@@ -4206,15 +4295,16 @@ class PyWin32Adapter(
 
                 # Report the size actually written, not the one asked for: the
                 # SaveAs3 fallback ignores width/height.
-                size = bitmap.image_size(resolved)
+                pixels = bitmap.image_size(resolved)
                 return {
                     "file_path": resolved,
                     "format": _os.path.splitext(resolved)[1].lstrip(".").upper()
                     or "PNG",
-                    "dimensions": f"{size[0]}x{size[1]}" if size else "unknown",
+                    "dimensions": f"{pixels[0]}x{pixels[1]}" if pixels else "unknown",
                     "requested_dimensions": f"{width}x{height}",
                     "view": "custom" if custom_rows is not None else orientation,
                     "up_axis": up_axis,
+                    **({"model_size_mm": size} if size else {}),
                     "view_axes": view_turned["axes"] if view_turned else None,
                     "zoomed_to_fit": zoomed,
                     "zoom_box_mm": list(zoom_box) if zoom_box is not None else None,

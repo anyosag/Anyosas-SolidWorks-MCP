@@ -18,6 +18,7 @@ from .base import (
     AdapterResult,
     AdapterResultStatus,
     ExtrusionParameters,
+    HelixParameters,
     LoftParameters,
     MassProperties,
     RevolveParameters,
@@ -25,7 +26,9 @@ from .base import (
     SolidWorksFeature,
     SolidWorksModel,
     SweepParameters,
+    configurations_kwargs,
 )
+from .base import open_extras as _open_extras
 
 T = TypeVar("T")
 
@@ -524,6 +527,7 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open model through circuit breaker.
 
@@ -532,18 +536,12 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             list_documents (bool): See ``SolidWorksAdapter.open_model``;
                 passed on only when set.
             summarize (bool): The same.
+            missing_references (str | None): The same.
 
         Returns:
             AdapterResult[SolidWorksModel]: The result produced by the operation.
         """
-        extras = {
-            name: True
-            for name, on in (
-                ("list_documents", list_documents),
-                ("summarize", summarize),
-            )
-            if on
-        }
+        extras = _open_extras(list_documents, summarize, missing_references)
         return await self._execute_with_circuit_breaker(
             "open_model",
             lambda: self.adapter.open_model(file_path, **extras),
@@ -556,16 +554,10 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a model read-only through circuit breaker."""
-        extras = {
-            name: True
-            for name, on in (
-                ("list_documents", list_documents),
-                ("summarize", summarize),
-            )
-            if on
-        }
+        extras = _open_extras(list_documents, summarize, missing_references)
         return await self._execute_with_circuit_breaker(
             "open_model_read_only",
             lambda: self.adapter.open_model_read_only(file_path, **extras),
@@ -623,6 +615,7 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
         overwrite_modified_references: bool = False,
         *,
         list_documents: bool = False,
+        list_used: bool = False,
     ) -> AdapterResult[Any]:
         """Close model through circuit breaker.
 
@@ -631,11 +624,19 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             overwrite_modified_references (bool): See ``SolidWorksAdapter.close_model``.
             list_documents (bool): See ``SolidWorksAdapter.close_model``;
                 passed on only when set.
+            list_used (bool): The same, for ``metadata["used_documents"]``.
 
         Returns:
             AdapterResult[Any]: The result produced by the operation.
         """
-        extras = {"list_documents": True} if list_documents else {}
+        extras = {
+            name: True
+            for name, wanted in (
+                ("list_documents", list_documents),
+                ("list_used", list_used),
+            )
+            if wanted
+        }
         return await self._execute_with_circuit_breaker(
             "close_model",
             lambda: self.adapter.close_model(
@@ -1811,6 +1812,16 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             input_dict={},
         )
 
+    async def manage_configurations(
+        self, action: str, name: str, new_name: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Add, activate, rename or delete a configuration through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "manage_configurations",
+            lambda: self.adapter.manage_configurations(action, name, new_name),
+            input_dict={"action": action, "name": name, "new_name": new_name},
+        )
+
     # Export operations
 
     async def export_image(self, payload: dict) -> AdapterResult[dict]:
@@ -1866,38 +1877,44 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
 
     # Dimension operations
 
-    async def get_dimension(self, name: str) -> AdapterResult[dict[str, Any]]:
+    async def get_dimension(
+        self, name: str, configurations: str | list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Get dimension through circuit breaker.
 
         Args:
             name (str): The name value.
+            configurations (str | list[str] | None): Also read it there.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_circuit_breaker(
             "get_dimension",
-            lambda: self.adapter.get_dimension(name),
-            input_dict={"name": name},
+            lambda: self.adapter.get_dimension(name, **given),
+            input_dict={"name": name, **given},
         )
 
     async def set_dimension(
-        self, name: str, value: float
+        self, name: str, value: float, configurations: str | list[str] | None = None
     ) -> AdapterResult[dict[str, Any]]:
         """Set dimension through circuit breaker.
 
         Args:
             name (str): The name value.
             value (float): The value value.
+            configurations (str | list[str] | None): Set it only there.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``old_value``, ``new_value``, ``units``
             and ``kind``.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_circuit_breaker(
             "set_dimension",
-            lambda: self.adapter.set_dimension(name, value),
-            input_dict={"name": name, "value": value},
+            lambda: self.adapter.set_dimension(name, value, **given),
+            input_dict={"name": name, "value": value, **given},
         )
 
     async def set_units(self, unit_system: str) -> AdapterResult[dict[str, Any]]:
@@ -2206,6 +2223,31 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             },
         )
 
+    async def import_model(
+        self,
+        file_path: str,
+        save_path: str | None = None,
+        *,
+        into: str | None = None,
+        overwrite: bool = False,
+        stl_units: str = "mm",
+        stl_kind: str = "solid",
+        max_triangles: int = 200_000,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Import a STEP, IGES, Parasolid or STL file through circuit breaker."""
+        options = {
+            "into": into,
+            "overwrite": overwrite,
+            "stl_units": stl_units,
+            "stl_kind": stl_kind,
+            "max_triangles": max_triangles,
+        }
+        return await self._execute_with_circuit_breaker(
+            "import_model",
+            lambda: self.adapter.import_model(file_path, save_path, **options),
+            input_dict={"file_path": file_path, "save_path": save_path, **options},
+        )
+
     async def get_save_bodies(
         self, feature_name: str | None = None
     ) -> AdapterResult[dict[str, Any]]:
@@ -2246,12 +2288,20 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             error_results_are_failures=False,
         )
 
-    async def close_leftover_documents(self) -> AdapterResult[dict[str, Any]]:
-        """Close leftover documents through circuit breaker."""
+    async def close_leftover_documents(
+        self, released: list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Close leftover documents through circuit breaker.
+
+        Args:
+            released: See ``SolidWorksAdapter.close_leftover_documents``;
+                passed on only when given.
+        """
+        extras = {"released": released} if released else {}
         return await self._execute_with_circuit_breaker(
             "close_leftover_documents",
-            lambda: self.adapter.close_leftover_documents(),
-            input_dict={},
+            lambda: self.adapter.close_leftover_documents(**extras),
+            input_dict=extras,
         )
 
     async def list_assembly_parts(self) -> AdapterResult[dict[str, Any]]:
@@ -2468,6 +2518,50 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             },
         )
 
+    async def linear_travel(
+        self,
+        moving: str,
+        direction: list[float],
+        others: list[str] | None = None,
+        axis_frame: str = "assembly",
+        range_mm: list[float] | None = None,
+        step_mm: float = 1.0,
+        tolerance_mm: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Slide a part along a line for its contacts through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "linear_travel",
+            lambda: self.adapter.linear_travel(
+                moving, direction, others, axis_frame, range_mm, step_mm, tolerance_mm
+            ),
+            input_dict={
+                "moving": moving,
+                "direction": direction,
+                "others": others,
+                "axis_frame": axis_frame,
+                "range_mm": range_mm,
+                "step_mm": step_mm,
+                "tolerance_mm": tolerance_mm,
+            },
+        )
+
+    async def enclosed_volume(
+        self,
+        components: list[str] | None = None,
+        box_mm: list[float] | None = None,
+        min_volume_mm3: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Measure the cavities components close through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "enclosed_volume",
+            lambda: self.adapter.enclosed_volume(components, box_mm, min_volume_mm3),
+            input_dict={
+                "components": components,
+                "box_mm": box_mm,
+                "min_volume_mm3": min_volume_mm3,
+            },
+        )
+
     async def volume_by_plane(
         self,
         plane: str | None = None,
@@ -2490,6 +2584,31 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
                 "bodies": bodies,
                 "enclosed": enclosed,
                 "density_g_cm3": density_g_cm3,
+            },
+        )
+
+    async def cross_section(
+        self,
+        plane: str | None = None,
+        point_mm: list[float] | None = None,
+        normal: list[float] | None = None,
+        axis: list[float] | None = None,
+        axis_point_mm: list[float] | None = None,
+        include: list[str] | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Measure the section at a plane through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "cross_section",
+            lambda: self.adapter.cross_section(
+                plane, point_mm, normal, axis, axis_point_mm, include
+            ),
+            input_dict={
+                "plane": plane,
+                "point_mm": point_mm,
+                "normal": normal,
+                "axis": axis,
+                "axis_point_mm": axis_point_mm,
+                "include": include,
             },
         )
 
@@ -2525,21 +2644,26 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
         )
 
     async def suppress_feature(
-        self, name: str, suppress: bool = True
+        self,
+        name: str,
+        suppress: bool = True,
+        configurations: str | list[str] | None = None,
     ) -> AdapterResult[dict[str, Any]]:
         """Suppress or unsuppress a feature through circuit breaker.
 
         Args:
-            name (str): Feature name.
+            name (str): Feature, mate or component name.
             suppress (bool): True to suppress, False to unsuppress.
+            configurations (str | list[str] | None): Change it only there.
 
         Returns:
             AdapterResult[dict[str, Any]]: The result produced by the operation.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_circuit_breaker(
             "suppress_feature",
-            lambda: self.adapter.suppress_feature(name, suppress),
-            input_dict={"name": name, "suppress": suppress},
+            lambda: self.adapter.suppress_feature(name, suppress, **given),
+            input_dict={"name": name, "suppress": suppress, **given},
         )
 
     async def rename_feature(
@@ -2596,6 +2720,62 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
             "set_component_visibility",
             lambda: self.adapter.set_component_visibility(components, visible),
             input_dict={"components": components, "visible": visible},
+        )
+
+    async def replace_component(
+        self,
+        component: str,
+        file_path: str,
+        configuration: str | None = None,
+        all_instances: bool = False,
+        reattach_mates: bool = True,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Replace a component through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "replace_component",
+            lambda: self.adapter.replace_component(
+                component, file_path, configuration, all_instances, reattach_mates
+            ),
+            input_dict={
+                "component": component,
+                "file_path": file_path,
+                "configuration": configuration,
+                "all_instances": all_instances,
+                "reattach_mates": reattach_mates,
+            },
+        )
+
+    async def get_appearance(
+        self, component: str | None = None, body: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Read an appearance through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "get_appearance",
+            lambda: self.adapter.get_appearance(component, body),
+            input_dict={"component": component, "body": body},
+        )
+
+    async def set_appearance(
+        self,
+        rgb: list[int] | None = None,
+        transparency: float | None = None,
+        preset: str | None = None,
+        component: str | None = None,
+        body: str | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Set an appearance through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "set_appearance",
+            lambda: self.adapter.set_appearance(
+                rgb, transparency, preset, component, body
+            ),
+            input_dict={
+                "rgb": rgb,
+                "transparency": transparency,
+                "preset": preset,
+                "component": component,
+                "body": body,
+            },
         )
 
     async def add_mate(
@@ -2795,6 +2975,16 @@ class CircuitBreakerAdapter(SolidWorksAdapter):
                 start_offset_mm,
             ),
             input_dict={"size": size, "edge_point": edge_point, "length_mm": length_mm},
+        )
+
+    async def create_helix(
+        self, params: HelixParameters
+    ) -> AdapterResult[dict[str, Any]]:
+        """Make a helix or spiral through circuit breaker."""
+        return await self._execute_with_circuit_breaker(
+            "create_helix",
+            lambda: self.adapter.create_helix(params),
+            input_dict=_to_input_dict(params),
         )
 
     async def create_hole_wizard_hole(

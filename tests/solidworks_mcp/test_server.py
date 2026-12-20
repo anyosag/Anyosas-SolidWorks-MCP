@@ -237,12 +237,49 @@ class TestSolidWorksMCPServer:
         assert server._setup_complete is False
 
     def test_server_reports_package_version(self, mock_config):
-        """MCP clients see the package version, not FastMCP's default."""
+        """MCP clients see the package version and commit, not FastMCP's default."""
+        from solidworks_mcp.build_info import build_info
         from solidworks_mcp.version import __version__
 
         server = SolidWorksMCPServer(mock_config)
 
-        assert server.mcp.version == __version__
+        assert server.mcp.version == build_info().version
+        assert server.mcp.version.startswith(__version__)
+
+    @pytest.mark.asyncio
+    async def test_the_initialize_reply_carries_the_full_version(self, mock_config):
+        """serverInfo.version is the release plus the commit."""
+        from fastmcp import Client
+
+        from solidworks_mcp.build_info import build_info
+
+        server = SolidWorksMCPServer(mock_config)
+
+        async with Client(server.mcp) as client:
+            info = client.initialize_result.serverInfo
+
+        assert info.version == build_info().version
+
+    @pytest.mark.asyncio
+    async def test_the_startup_log_names_the_version_and_commit(self):
+        """One log line says which code is starting."""
+        from loguru import logger
+
+        from solidworks_mcp.build_info import build_info
+        from solidworks_mcp.server import _run_with_config
+
+        lines: list[str] = []
+        sink = logger.add(lines.append, format="{message}")
+        try:
+            with (
+                patch("solidworks_mcp.server.utils.setup_logging"),
+                patch("solidworks_mcp.server._run_server", new=AsyncMock()),
+            ):
+                await _run_with_config(SolidWorksMCPConfig())
+        finally:
+            logger.remove(sink)
+
+        assert f"Starting SolidWorks MCP Server {build_info().describe()}\n" in lines
 
     @pytest.mark.asyncio
     async def test_server_setup(self, mock_config):
@@ -1126,8 +1163,37 @@ async def test_the_initialized_notification_starts_the_background_connect():
     server.start_background_connect.assert_called_once_with()
 
     server.ensure_connected = AsyncMock(return_value=True)
-    assert await middleware.on_call_tool(SimpleNamespace(), call_next) == "done"
+    tool_call = SimpleNamespace(message=SimpleNamespace(name="create_part"))
+    assert await middleware.on_call_tool(tool_call, call_next) == "done"
     server.ensure_connected.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_server_info_answers_without_connecting():
+    """Asking for the version never connects to (or launches) SolidWorks."""
+    from solidworks_mcp.server import _ConnectOnDemand
+
+    server = Mock()
+    server.ensure_connected = AsyncMock(return_value=True)
+    call_next = AsyncMock(return_value="done")
+
+    tool_call = SimpleNamespace(message=SimpleNamespace(name="server_info"))
+    assert await _ConnectOnDemand(server).on_call_tool(tool_call, call_next) == "done"
+    server.ensure_connected.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_server_info_through_the_server_reports_its_version(mock_config):
+    """The real tool call answers with the server's version and stays unconnected."""
+    from solidworks_mcp.build_info import build_info
+
+    server = SolidWorksMCPServer(mock_config)
+    await server.setup()
+
+    result = await server.mcp.call_tool("server_info", {})
+
+    assert result.structured_content["data"]["version"] == build_info().version
+    assert server.state.is_connected is False
 
 
 @pytest.mark.asyncio

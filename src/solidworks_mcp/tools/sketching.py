@@ -9,7 +9,14 @@ from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal, NamedTuple, Self, TypeVar
 
 from fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from ..adapters.base import SolidWorksAdapter
 from ..adapters.solidworks.plane_frame import (
@@ -940,6 +947,25 @@ class AddDimensionInput(BaseModel):
     value: float = Field(description="Dimension value in mm, or degrees for angular")
 
 
+#: The relations ``add_sketch_constraint`` takes: the names of
+#: ``RELATION_NAME_MAP`` (``adapters/solidworks/sketch.py``), listed here so
+#: the tool's schema names them. A test keeps the two the same.
+RelationType = Literal[
+    "horizontal",
+    "vertical",
+    "parallel",
+    "perpendicular",
+    "tangent",
+    "coincident",
+    "concentric",
+    "midpoint",
+    "equal",
+    "symmetric",
+    "collinear",
+    "fix",
+]
+
+
 class AddRelationInput(BaseModel):
     """Input schema for adding a geometric relation.
 
@@ -949,7 +975,7 @@ class AddRelationInput(BaseModel):
         entity3 (str | None): Third entity ID — only used by the ``symmetric``
             relation (the centerline of symmetry). All other relation types
             reject a non-null ``entity3``.
-        relation_type (str): The relation type value.
+        relation_type (RelationType): The relation, in any case.
     """
 
     entity1: str = Field(
@@ -969,9 +995,24 @@ class AddRelationInput(BaseModel):
             "symmetry); must be null for all other relations."
         ),
     )
-    relation_type: str = Field(
-        description="Relation type (parallel, perpendicular, tangent, coincident, etc.)"
+    relation_type: RelationType = Field(
+        description=(
+            "The relation, by what it ties. 'horizontal' / 'vertical': a line. "
+            "'parallel', 'perpendicular', 'collinear': two lines. 'equal': two "
+            "lines, or two arcs or circles. 'tangent': an arc or circle and a "
+            "line or another arc. 'coincident': a point and a point, line or arc "
+            "(a circle ties its centre). 'concentric': two arcs or circles. "
+            "'midpoint': a point and the line it sits at the middle of (a circle "
+            "ties its centre). 'symmetric': two entities about entity3, a "
+            "centreline. 'fix': one entity."
+        )
     )
+
+    @field_validator("relation_type", mode="before")
+    @classmethod
+    def _relation_in_any_case(cls, value: Any) -> Any:
+        """Read 'Coincident' or ' coincident ' as 'coincident', as before."""
+        return value.strip().lower() if isinstance(value, str) else value
 
 
 class TutorialSimpleHoleInput(CompatInput):
@@ -2378,7 +2419,7 @@ async def register_sketching_tools(
 
     @mcp.tool()
     async def add_sketch_constraint(input_data: AddRelationInput) -> dict[str, Any]:
-        """Add a geometric relation between sketch entities: horizontal, vertical, parallel, perpendicular, tangent, coincident, concentric, equal, symmetric, collinear or fix.
+        """Add a geometric relation between sketch entities: horizontal, vertical, parallel, perpendicular, tangent, coincident, concentric, midpoint, equal, symmetric, collinear or fix.
 
         Use it to hold design intent, then check with `check_sketch_fully_defined`.
         Entities are the `id`s the add_* tools or `edit_sketch` returned, 'Origin',

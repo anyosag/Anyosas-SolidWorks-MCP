@@ -86,6 +86,9 @@ class Support:
 #: tests alone.
 OFFLINE_FAMILIES = frozenset({"docs_discovery", "server_admin", "vba_generation"})
 
+#: Tools of other families that never call SolidWorks either (pure arithmetic).
+OFFLINE_TOOLS = frozenset({"calculate_spring"})
+
 _STABLE = Support(SupportLevel.STABLE)
 _UNCHECKED = Support(
     SupportLevel.EXPERIMENTAL, "not yet checked by a live test on real SolidWorks."
@@ -100,10 +103,13 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "check_interference": _STABLE,
     "check_wall_thickness": _UNCHECKED,
     "check_printability": _UNCHECKED,
+    "cross_section": _UNCHECKED,
     "get_mass_properties": _STABLE,
     "get_material_properties": _PLANNED,
     "query_geometry": _UNCHECKED,
     "rotation_clearance": _UNCHECKED,
+    "linear_travel": _UNCHECKED,
+    "enclosed_volume": _UNCHECKED,
     "verify_model": _STABLE,
     "volume_by_plane": _UNCHECKED,
     # automation
@@ -198,7 +204,9 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "get_file_properties": _UNCHECKED,
     "get_model_info": _STABLE,
     "get_selected_entities": _STABLE,
+    "import_model": _UNCHECKED,
     "list_configurations": _UNCHECKED,
+    "manage_configurations": _UNCHECKED,
     "list_features": _STABLE,
     "list_open_documents": _STABLE,
     "list_references": _UNCHECKED,
@@ -238,11 +246,15 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "create_reference_point": _STABLE,
     "create_revolve": _STABLE,
     "create_sweep": _STABLE,
+    "create_helix": _UNCHECKED,
+    "create_spring": _UNCHECKED,
+    "calculate_spring": _STABLE,
     "delete_feature": _STABLE,
     "edit_feature": _UNCHECKED,
     "create_hole_wizard_hole": _UNCHECKED,
     "create_thread": _UNCHECKED,
     "emboss_text": _UNCHECKED,
+    "get_appearance": _UNCHECKED,
     "get_dimension": _UNCHECKED,
     "get_feature_definition": _UNCHECKED,
     "insert_component": _STABLE,
@@ -254,9 +266,11 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "pattern_linear": _UNCHECKED,
     "rebuild_model": _STABLE,
     "rename_feature": _STABLE,
+    "replace_component": _UNCHECKED,
     "select_edges": _UNCHECKED,
     "select_face_edges": _STABLE,
     "select_feature": _STABLE,
+    "set_appearance": _UNCHECKED,
     "set_component_state": _STABLE,
     "set_component_transform": _UNCHECKED,
     "set_component_visibility": _UNCHECKED,
@@ -270,6 +284,7 @@ SUPPORT_LEVELS: dict[str, Support] = {
     "describe_tool_inputs": _STABLE,
     "enable_tool_groups": _STABLE,
     "reset_circuit_breaker": _STABLE,
+    "server_info": _STABLE,
     "set_solidworks_window": _STABLE,
     # sketching
     "add_arc": _STABLE,

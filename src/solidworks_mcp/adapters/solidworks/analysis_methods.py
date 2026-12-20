@@ -1,8 +1,11 @@
-"""The analysis methods of ``PyWin32Adapter`` from "The Dipper" build.
+"""The analysis methods of ``PyWin32Adapter`` from "The Dipper" build, and others.
 
 ``rotation_clearance`` (``rotation_clearance.py``), ``volume_by_plane``
 (``plane_volume.py``), ``set_density`` (``density.py``) and
-``query_geometry`` (``geometry_query.py``). Each checks the
+``query_geometry`` (``geometry_query.py``); from the GlauCO session,
+``cross_section`` (``cross_section.py``), ``linear_travel``
+(``linear_travel.py``) and ``enclosed_volume`` (``enclosed_volume.py``).
+Each checks the
 active document's type, then runs its work through ``_handle_com_operation``
 (one STA thread, the settle pause, the time limit) and drops the
 ``Error in <op>:`` prefix from expected failures.
@@ -23,9 +26,12 @@ _KINDS = {1: "part", 2: "assembly", 3: "drawing"}
 #: The default angle range of ``rotation_clearance``: both ways, half a turn.
 DEFAULT_RANGE_DEG = (-180.0, 180.0)
 
+#: The default range of ``linear_travel``: 50 mm both ways.
+DEFAULT_TRAVEL_MM = (-50.0, 50.0)
+
 
 class SolidWorksAnalysisMixin:
-    """``rotation_clearance``, ``volume_by_plane``, ``set_density``, ``query_geometry``."""
+    """``rotation_clearance``, ``linear_travel``, ``enclosed_volume``, ``volume_by_plane``, ``cross_section``, ``set_density``, ``query_geometry``."""
 
     if TYPE_CHECKING:
         currentModel: Any
@@ -103,6 +109,70 @@ class SolidWorksAnalysisMixin:
             },
         )
 
+    async def linear_travel(
+        self,
+        moving: str,
+        direction: list[float],
+        others: list[str] | None = None,
+        axis_frame: str = "assembly",
+        range_mm: list[float] | None = None,
+        step_mm: float = 1.0,
+        tolerance_mm: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Slide a body (part) or component (assembly) and find where it hits.
+
+        See ``linear_travel.body_linear_travel`` and
+        ``component_linear_travel``; ``axis_frame`` only matters in an assembly.
+        """
+        from .linear_travel import body_linear_travel, component_linear_travel
+
+        span = list(range_mm or DEFAULT_TRAVEL_MM)
+        chosen = list(others) if others else None
+        return self._run_on(
+            "linear_travel",
+            {
+                _PART: lambda: body_linear_travel(
+                    self, moving, chosen, direction, span, step_mm, tolerance_mm
+                ),
+                _ASSEMBLY: lambda: component_linear_travel(
+                    self,
+                    moving,
+                    chosen,
+                    direction,
+                    axis_frame,
+                    span,
+                    step_mm,
+                    tolerance_mm,
+                ),
+            },
+        )
+
+    async def enclosed_volume(
+        self,
+        components: list[str] | None = None,
+        box_mm: list[float] | None = None,
+        min_volume_mm3: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """The cavities components (or a part's bodies) close between them.
+
+        See ``enclosed_volume.component_enclosed_volume`` and
+        ``body_enclosed_volume``.
+        """
+        from .enclosed_volume import body_enclosed_volume, component_enclosed_volume
+
+        chosen = list(components) if components else None
+        return self._run_on(
+            "enclosed_volume",
+            {
+                _PART: lambda: body_enclosed_volume(
+                    self, chosen, box_mm, min_volume_mm3
+                ),
+                _ASSEMBLY: lambda: component_enclosed_volume(
+                    self, chosen, box_mm, min_volume_mm3
+                ),
+            },
+        )
+
     async def volume_by_plane(
         self,
         plane: str | None = None,
@@ -121,6 +191,27 @@ class SolidWorksAnalysisMixin:
                 _PART: lambda: volume_by_plane(
                     self, plane, point_mm, normal, bodies, enclosed, density_g_cm3
                 )
+            },
+        )
+
+    async def cross_section(
+        self,
+        plane: str | None = None,
+        point_mm: list[float] | None = None,
+        normal: list[float] | None = None,
+        axis: list[float] | None = None,
+        axis_point_mm: list[float] | None = None,
+        include: list[str] | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """The section of the active part or assembly by a plane (see ``cross_section``)."""
+        from .cross_section import cross_section
+
+        args = (plane, point_mm, normal, axis, axis_point_mm, include)
+        return self._run_on(
+            "cross_section",
+            {
+                _PART: lambda: cross_section(self, *args),
+                _ASSEMBLY: lambda: cross_section(self, *args, assembly=True),
             },
         )
 

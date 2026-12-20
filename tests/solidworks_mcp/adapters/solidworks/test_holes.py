@@ -16,6 +16,8 @@ from .fake_threads import Adapter, FakeApp, FakeEdge, FakeFace
 
 TAP = r"C:\ProgramData\Thread Profiles\Metric Tap.sldlfp"
 LIBRARY = ["M3x0.5", "M3x0.35", "M4x0.7", "M4x0.5"]
+#: The real reader, kept before ``_quiet`` stubs it.
+_COLLECT = rebuild_inspector.collect_rebuild_issues
 
 
 class _Harness(SolidWorksHolesMixin, Adapter):
@@ -30,6 +32,12 @@ def _kind(error: str | None) -> str:
 def _quiet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rebuild_inspector, "collect_rebuild_issues", lambda _a, _m: [])
     monkeypatch.setattr(sketch_points, "origin_point", lambda _a: FakeSketchPoint(0, 0))
+
+
+@pytest.fixture
+def whats_wrong(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read the fake part's ``GetWhatsWrong`` through the real inspector."""
+    monkeypatch.setattr(rebuild_inspector, "collect_rebuild_issues", _COLLECT)
 
 
 def _setup(point: list[float] | None = None, **hole: Any) -> tuple[Any, _Harness]:
@@ -154,6 +162,41 @@ async def test_a_clearance_hole_is_made_pinned_and_read_back() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("whats_wrong")
+@pytest.mark.parametrize(("code", "failing"), [(0, []), (1, ["M3 Clearance Hole1"])])
+async def test_a_hole_that_fails_is_reported_without_a_full_rebuild(
+    code: int, failing: list[str]
+) -> None:
+    part, adapter = _setup()
+    part.hole_error = code
+
+    result = await adapter.create_hole_wizard_hole("clearance", "M3", [20, 14, 10])
+
+    assert result.is_success, result.error
+    assert [f["feature"] for f in result.data["failing_features"]] == failing
+    # Once after the position is pinned, once at the end; the block is not rebuilt.
+    assert part.rebuilds == ["EditRebuild3", "EditRebuild3"]
+    assert [f.rebuilt for f in part.features] == [0, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("whats_wrong")
+async def test_a_modeled_hole_whose_thread_fails_names_the_thread() -> None:
+    part, adapter = _setup()
+    _with_bore(part, 2.4587, 8)
+    part.thread_error = 1
+
+    result = await adapter.create_hole_wizard_hole(
+        "tapped", "M3", [20, 14, 10], depth_mm=8, thread="modeled"
+    )
+
+    assert result.is_success, result.error
+    assert [f["feature"] for f in result.data["failing_features"]] == ["Thread1"]
+    assert set(part.rebuilds) == {"EditRebuild3"}
+    assert part.features[0].rebuilt == 0
+
+
+@pytest.mark.asyncio
 async def test_a_hole_on_the_origin_axis_gets_relations() -> None:
     part, adapter = _setup([0, 14, 10])
     part.body.faces[0].box[0] = -0.01
@@ -250,6 +293,7 @@ async def test_sizes_that_dont_read_remove_the_hole() -> None:
     assert "the model is as it was" in result.error
     assert len(part.features) == 1 and part.body.volume_mm3 == 8000.0
     assert part.Extension.deletes == [3]
+    assert part.rebuilds == ["EditRebuild3"]
 
 
 @pytest.mark.asyncio
@@ -325,6 +369,8 @@ async def test_a_through_tapped_hole_reads_its_drill_from_the_mouth() -> None:
     assert result.is_success, result.error
     assert result.data["hole"]["tap_drill_diameter_mm"] == 2.5
     assert result.data["hole"]["thread_depth_mm"] is None
+    # Before the mouth is read, after the position is pinned, and at the end.
+    assert part.rebuilds == ["EditRebuild3"] * 3
 
 
 @pytest.mark.asyncio

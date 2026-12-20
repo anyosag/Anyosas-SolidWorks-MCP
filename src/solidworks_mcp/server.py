@@ -29,6 +29,7 @@ from . import adapters, security, tools, utils
 from .adapters.base import AdapterResult
 from .adapters.complexity_analyzer import ComplexityAnalyzer
 from .adapters.intelligent_router import IntelligentRouter
+from .build_info import build_info
 from .cache.response_cache import CachePolicy, ResponseCache
 from .config import DeploymentMode, SolidWorksMCPConfig, load_config
 from .exceptions import SolidWorksMCPError
@@ -36,7 +37,6 @@ from .skills import SERVER_INSTRUCTIONS, SKILL_DIR
 from .tools.input_compat import reshape_arguments
 from .tools.schema_compaction import CompactToolSchemas
 from .tools.tool_groups import GROUPS, group_tag, hidden_groups, parse_groups
-from .version import __version__
 
 # pydantic_ai (the optional OpenAI agent) and agents.history_db (sqlmodel and
 # sqlalchemy, for optional DB logging) are imported where they are used: the
@@ -46,6 +46,10 @@ from .version import __version__
 #: After a failed connect, how long tool calls wait before trying again, so a
 #: missing SolidWorks doesn't cost every call a full connect attempt.
 _CONNECT_RETRY_SECONDS = 30.0
+
+#: Tools that answer without SolidWorks, so calling one never connects to it
+#: (or launches it).
+_NO_CONNECT_TOOLS = frozenset({"server_info"})
 
 AGENT_SYSTEM_PROMPT = (
     "You are a SolidWorks automation expert. You have access to comprehensive "
@@ -104,7 +108,8 @@ class _ConnectOnDemand(Middleware):
     async def on_call_tool(
         self, context: MiddlewareContext[Any], call_next: Any
     ) -> Any:
-        await self._server.ensure_connected()
+        if context.message.name not in _NO_CONNECT_TOOLS:
+            await self._server.ensure_connected()
         return await call_next(context)
 
 
@@ -162,9 +167,10 @@ class SolidWorksMCPServer:
         """
         self.config = config
         self.state = MCPServerState(config=config)
+        # The full version (release + commit), sent as serverInfo.version.
         self.mcp = FastMCP(
             "SolidWorks MCP Server",
-            version=__version__,
+            version=build_info().version,
             instructions=SERVER_INSTRUCTIONS,
         )
         # The usage skill, as skill:// resources; needs no SolidWorks connection.
@@ -825,7 +831,7 @@ async def _run_with_config(config: SolidWorksMCPConfig) -> None:
     """
     utils.setup_logging(config)
 
-    logger.info("Starting SolidWorks MCP Server...")
+    logger.info("Starting SolidWorks MCP Server {}", build_info().describe())
     logger.info(f"Platform: {platform.system()}")
     logger.info(f"Python version: {sys.version}")
     logger.info(f"Deployment mode: {config.deployment_mode}")

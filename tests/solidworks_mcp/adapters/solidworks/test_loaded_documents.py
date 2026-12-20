@@ -139,6 +139,128 @@ async def test_a_leftover_solidworks_keeps_is_reported(tmp_path: Path) -> None:
     ]
 
 
+def _glauco(tmp_path: Path) -> tuple[FakeApp, list[str]]:
+    """An assembly just closed; the parts it held, some with windows of their own.
+
+    GlauCO session (2026-12-19): three parts stayed open as windows after
+    their assembly closed, and ``close_leftovers`` closed none of them.
+    """
+    app = FakeApp()
+
+    def part(name: str, **kwargs: object) -> object:
+        return app.add(name, str(tmp_path / name), **kwargs)
+
+    lid = part("Lid.SLDPRT")
+    blank = part("Blank.SLDPRT", visible=False)
+    base = part("Base.SLDPRT", modified=True)
+    screw = part("Screw.SLDPRT")
+    other = app.add(
+        "Other.SLDASM",
+        str(tmp_path / "Other.SLDASM"),
+        2,
+        components=[FakeComponent("Screw-1", screw)],
+    )
+    part("Mine.SLDPRT")  # the user's own: the closed assembly didn't hold it
+    # The lid is derived from the blank: the blank goes only with the lid.
+    app.dependencies[lid.path] = [blank.path]
+    app.active = lid  # SolidWorks activated a part window after the close
+    held = [d.path for d in (lid, blank, base, screw)]
+    assert other.path not in held
+    return app, held
+
+
+async def test_the_closed_assemblys_parts_go_even_with_windows(tmp_path: Path) -> None:
+    app, held = _glauco(tmp_path)
+
+    result = await _Adapter(app).close_leftover_documents(released=held)
+
+    assert result.is_success, result.error
+    assert app.closed == ["Lid.SLDPRT", "Blank.SLDPRT"]
+    assert [d["title"] for d in result.data["closed"]] == ["Lid.SLDPRT", "Blank.SLDPRT"]
+    assert result.data["kept_modified"] == [
+        {"title": "Base.SLDPRT", "path": str(tmp_path / "Base.SLDPRT")}
+    ]
+    assert result.data["in_use"] == [
+        {
+            "title": "Screw.SLDPRT",
+            "path": str(tmp_path / "Screw.SLDPRT"),
+            "used_by": ["Other.SLDASM"],
+        }
+    ]
+    assert [d.title for d in app.documents] == [
+        "Base.SLDPRT",
+        "Screw.SLDPRT",
+        "Other.SLDASM",
+        "Mine.SLDPRT",
+    ]
+
+
+async def test_without_the_assemblys_parts_windows_stay(tmp_path: Path) -> None:
+    app, _held = _glauco(tmp_path)
+
+    result = await _Adapter(app).close_leftover_documents()
+
+    # The blank is the lid's (a window): nothing is a leftover.
+    assert app.closed == []
+    assert result.data == {
+        "closed": [],
+        "still_loaded": [],
+        "kept_modified": [],
+        "in_use": [],
+    }
+
+
+def test_references_are_read_without_waiting_on_a_dead_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GetDocumentDependencies2 with traverse on opened each file and waited."""
+    from solidworks_mcp.utils import share_hosts
+
+    share_hosts.forget()
+    monkeypatch.setattr(share_hosts, "_connection", lambda _drive: None)
+    monkeypatch.setattr(share_hosts, "_answers", lambda host, _s: host != "oldsrv")
+    app = FakeApp()
+    sheet = str(tmp_path / "Sheet.SLDDRW")
+    sub = str(tmp_path / "Sub.SLDASM")
+    (tmp_path / "Sub.SLDASM").write_bytes(b"sw")
+    app.dependencies = {
+        sheet: [sub, r"\\OldSrv\cad\Dead.SLDASM"],
+        sub: [str(tmp_path / "Pin.SLDPRT")],
+    }
+    asked: list[str] = []
+    original = app.GetDocumentDependencies2
+
+    def deps(path: str, *args: object) -> object:
+        asked.append(path)
+        return original(path, *args)
+
+    app.GetDocumentDependencies2 = deps  # type: ignore[method-assign]
+    adapter = Harness(app)
+
+    found = loaded._references(adapter, sheet)
+    dead_file = loaded._references(adapter, r"\\OldSrv\cad\Sheet.SLDDRW")
+
+    assert found == [sub, r"\\OldSrv\cad\Dead.SLDASM", str(tmp_path / "Pin.SLDPRT")]
+    assert asked == [sheet, sub]  # the sub-assembly, not the dead one
+    assert dead_file == []
+    share_hosts.forget()
+
+
+def test_used_paths_are_an_assemblys_components_once_each(tmp_path: Path) -> None:
+    app, assembly = _rack(tmp_path)
+    adapter = Harness(app)
+    part = app.documents[0]
+
+    used = loaded.used_paths(adapter, assembly)
+
+    assert used == [
+        str(tmp_path / "Holder.SLDPRT"),
+        str(tmp_path / "Peg.SLDPRT"),
+        str(tmp_path / "Sub.SLDASM"),
+    ]
+    assert loaded.used_paths(adapter, part) == []
+
+
 async def test_not_connected() -> None:
     adapter = _Adapter(None)
 

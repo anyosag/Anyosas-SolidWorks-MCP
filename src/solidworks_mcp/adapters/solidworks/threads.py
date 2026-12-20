@@ -19,7 +19,8 @@ helical groove that prints, unlike a cosmetic thread. The order of
 6. check the edge's diameter: the nominal diameter outside, the ISO basic
    minor diameter inside, because SolidWorks shifts an internal thread with
    its hole;
-7. set the definition and ``CreateFeature``; then ``ForceRebuild3`` and the
+7. set the definition and ``CreateFeature``; then ``EditRebuild3``
+   (:func:`rebuild_changed`, not a forced rebuild of the whole part) and the
    failing features.
 
 What the type library and the API help (SOLIDWORKS 2026 SP4.1) say:
@@ -501,10 +502,45 @@ def _distinct(edges: Iterable[Any]) -> list[Any]:
     return kept
 
 
+def _picked_circle(
+    index: Any,
+    point_mm: list[float],
+    point: tuple[float, float, float],
+    tolerance: float,
+) -> tuple[Any, dict[str, Any]] | None:
+    """SolidWorks' own pick at the point, where no other circular edge can pass as close.
+
+    The search by boxes reads every face's box first, about 4.3 ms each
+    (``raw_dispatch``), and again for each thread, since each one changes the
+    part: on MMPLA_Base_v38 (about 8,800 faces, 2026-12-15) that is tens of
+    seconds a thread. ``PartIndex.pick_edge`` is a handful of calls. Its edge
+    is kept when it is circular and passes within ``tolerance`` of the point,
+    the part has one solid body, and the point is more than twice
+    ``tolerance`` from the edge's ends. On one body, two edges pass that close
+    to a point only where they meet, at their ends (or on features thinner
+    than 0.02 mm); two bodies can have edges on top of each other. Otherwise
+    the boxes are read as before, and they name every edge that close.
+
+    Returns:
+        tuple | None: ``(edge, description)``, or None to search by boxes.
+    """
+    if len(index.bodies()) != 1:
+        return None
+    edge = index.pick_edge(point_mm, tolerance)
+    info = None if edge is None else _circular(index, edge)
+    if info is None:
+        return None
+    for end in (info.get("start_mm"), info.get("end_mm")):
+        if end and math.dist([float(c) / 1000.0 for c in end], point) <= 2 * tolerance:
+            return None
+    return edge, info
+
+
 def find_circular_edge(adapter: Any, point_mm: list[float]) -> tuple[Any, dict]:
     """Step 5 of D6: the circular edge passing within 0.01 mm of ``point_mm``.
 
-    Only the faces whose boxes reach the point are read (``PartIndex``), with
+    SolidWorks' own pick first (:func:`_picked_circle`). Otherwise only the
+    faces whose boxes reach the point are read (``PartIndex``), with
     ``limits.check`` between edges. On a miss every edge of the part is
     measured to name the nearest circular one.
 
@@ -522,6 +558,9 @@ def find_circular_edge(adapter: Any, point_mm: list[float]) -> tuple[Any, dict]:
     tolerance = EDGE_TOLERANCE_MM / 1000.0
     reach = tolerance + BOX_SLACK_M
     index = index_for(adapter)
+    picked = _picked_circle(index, point_mm, point, tolerance)
+    if picked is not None:
+        return picked
     near = [
         face
         for body in index.bodies()
@@ -648,6 +687,32 @@ def remove_extra(adapter: Any, model: Any, count_before: int | None) -> None:
     delete_features(adapter, model, [f for f in extra if f is not None])
 
 
+def rebuild_changed(adapter: Any, model: Any) -> None:
+    """Rebuild what a new feature left out of date (``EditRebuild3``), not every feature.
+
+    ``ForceRebuild3(False)`` rebuilt the whole part after each thread and
+    hole step, though the new feature is all that changed: on a heavy part
+    (MMPLA_Base_v38, 1,778 filleted wells, 2026-12-15) a workflow of four
+    threads, a rebuild and a save took over 10 minutes. ``CreateFeature`` and
+    ``HoleWizard5`` build their feature, as the other feature calls do (the
+    feature tools read the volume right after them, with no rebuild), so
+    what is read after this should be what a forced rebuild gave. A feature
+    that fails is flagged when it is built, and ``failing_features`` reads
+    ``GetWhatsWrong``, which is current without a forced rebuild (right after
+    ``EditRollback`` too, pitfall #55). Not yet confirmed live for threads
+    and holes. ``rebuild_model`` is still a forced rebuild of the whole part.
+
+    The edge index kept on the adapter is dropped: it is keyed on the update
+    stamp, which ``ForceRebuild3`` always moved, and the faces it holds are
+    the ones from before the feature.
+    """
+    from .edge_index import forget
+
+    forget(adapter)
+    _flag(adapter, model, "EditRebuild3")
+    _attempt(adapter, lambda: adapter._get_attr_or_call(model, "EditRebuild3"))
+
+
 def make_thread(
     adapter: Any,
     size: str,
@@ -730,8 +795,7 @@ def make_thread(
             f"nothing). Is there {float(length_mm):g} mm of material behind "
             "the edge, along the thread's axis?"
         )
-    _flag(adapter, model, "ForceRebuild3")
-    _attempt(adapter, lambda: model.ForceRebuild3(False))
+    rebuild_changed(adapter, model)
     name = _attempt(adapter, lambda: feature.Name)
     return {
         "feature": str(name) if name else None,

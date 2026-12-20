@@ -116,6 +116,26 @@ async def test_assembly_depth_limit(mock_adapter: MockSolidWorksAdapter) -> None
 
 
 @pytest.mark.asyncio
+async def test_depth_zero_lists_the_assembly_own_tree_only(
+    mock_adapter: MockSolidWorksAdapter,
+) -> None:
+    """Depth 0 is the assembly's own tree: no component, part or bare row."""
+    await mock_adapter.open_model("C:\\mock\\Assem1.sldasm")
+
+    result = await mock_adapter.list_features(max_assembly_depth=0)
+
+    assert result.is_success
+    assert [row["name"] for row in result.data] == [
+        "Origin",
+        "Front Plane",
+        "Right Plane",
+        "Top Plane",
+        "Sketch1",
+    ]
+    assert all(row["component"] is None for row in result.data)
+
+
+@pytest.mark.asyncio
 async def test_assembly_unresolved_component(
     mock_adapter: MockSolidWorksAdapter,
 ) -> None:

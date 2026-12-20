@@ -131,6 +131,53 @@ def test_flag_members_tolerates_names_not_on_interface() -> None:
     assert obj.flagged_names == {"GetNextFeature"}
 
 
+class _MappedDispatch(_FakeDispatch):
+    """A double with pywin32's method map (``_olerepr_.mapFuncs``).
+
+    Its ``_FlagAsMethod`` stores what pywin32's does: an entry with the
+    DISPID and no type description.
+    """
+
+    def __init__(self, funcs: dict[str, object]) -> None:
+        super().__init__()
+        self._olerepr_ = SimpleNamespace(mapFuncs=funcs)
+
+    def _FlagAsMethod(self, name: str) -> None:
+        super()._FlagAsMethod(name)
+        self._olerepr_.mapFuncs[name] = SimpleNamespace(dispid=5, desc=None)
+
+
+def test_flag_members_skips_a_name_the_method_map_holds_as_flagged() -> None:
+    """A name flagged before costs no round trip; one bound from type info is flagged."""
+    from solidworks_mcp.adapters import sw_type_info
+
+    obj = _MappedDispatch(
+        {
+            "GetBox": SimpleNamespace(dispid=7, desc=None),
+            "GetEdges": SimpleNamespace(dispid=8, desc=("FUNCDESC",)),
+        }
+    )
+
+    count = sw_type_info.flag_members(obj, "GetBox", "GetEdges", "GetArea")
+
+    assert count == 3
+    assert obj.flagged_names == {"GetEdges", "GetArea"}
+
+
+def test_flag_members_flags_once_for_wrappers_sharing_a_method_map() -> None:
+    """``raw_dispatch.wrap`` shares one map per interface: the second wrapper skips."""
+    from solidworks_mcp.adapters import sw_type_info
+
+    shared: dict[str, object] = {}
+    first, second = _MappedDispatch(shared), _MappedDispatch(shared)
+
+    sw_type_info.flag_members(first, "Select4")
+    sw_type_info.flag_members(second, "Select4")
+
+    assert first.flagged_names == {"Select4"}
+    assert second.flagged_names == set()
+
+
 def test_flag_members_works_when_pywin32_unavailable(monkeypatch) -> None:
     """flag_members should still flag members when pywin32 wasn't importable.
 

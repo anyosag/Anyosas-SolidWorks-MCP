@@ -434,6 +434,25 @@ involved must be closed).
    `complete` says when they are the same.
 6. `save_assembly`, or `pack_and_go_assembly` for a self-contained folder.
 
+## Variants in one file: configurations (a pump at rest and pressed)
+
+1. `list_configurations` gives the names and the `active` one.
+   `manage_configurations` names the first one (`action: "rename"`,
+   `new_name: "Rest"`), then adds the other (`action: "add"`, "Pressed"): a
+   copy of the active configuration, made active. `activate` switches;
+   `delete` removes one that isn't active.
+2. A value in some configurations: `set_dimension` with `configurations`,
+   `"this"`, `"all"` or names (`["Pressed"]`); `by_configuration` in the
+   reply reads each back. A distance or angle mate's value is a dimension:
+   `add_mate` replies with the mate's `name` and its `dimension`
+   ("D1@Distance1"). `get_dimension` with `configurations: "all"` reads it
+   in every configuration.
+3. A feature, mate or component on in one configuration and off in
+   another: `suppress_feature` with `configurations`. A component is changed
+   in each configuration in turn, and the one that was active comes back.
+4. With several configurations, always give `configurations`: without it
+   `set_dimension` leaves the choice to SolidWorks.
+
 ## Pictures: a Z-up part, any side, a cover off
 
 - A part modelled with +Z up stands on end in the standard views:
@@ -471,6 +490,36 @@ involved must be closed).
    `turn_deg`, `turn_axis` and `turn_pivot_mm`; it turns from where the
    component is.
 
+## A plunger's stroke, a button's press, a screw-in depth
+
+1. `linear_travel` with the part that moves as `moving` and the direction
+   it moves in as `axis` ("z", or [x, y, z]). `axis_frame: "moving"` reads
+   the direction in the component's own axes (a plunger modelled along its
+   part's Z). `range_mm` [0, 30] looks one way only.
+2. It steps out from where it is, crosses free space in one jump when the
+   gap is known, and narrows each contact to `tolerance_mm`. Each way gives
+   the first contact, what it hit and the face, and the free travel up to
+   the end of the range; the stroke is the free travel between two stops.
+3. A part it already overlaps where it is (a press fit, a seal modelled
+   compressed) is left out and listed in `left_out`. Name the parts to
+   check in `others` to keep everything else out.
+4. A wall thinner than `step_mm` can be passed between two steps: lower it
+   for thin parts. In an assembly the component is moved while it runs and
+   put back after; mates aren't solved between steps.
+
+## A chamber's volume, and a dose (rest minus pressed)
+
+1. `enclosed_volume` with the `components` that close the chamber (a cap's
+   bore, a valve, a piston) gives each closed cavity's volume in mm³ and ml,
+   its box and its centre. It works on copies; nothing is added.
+2. No closed cavity means the chamber leaks: a gap between two of the parts,
+   or an opening. `measure_clearance` between neighbours finds a gap.
+   `box_mm` limits the search to a box; space the box cuts through counts
+   as open.
+3. A dose: measure at rest, move the piston to where it is pressed with
+   `set_component_transform`, measure again, and take the difference. Then
+   put the piston back.
+
 ## Fill lines and volumes by a plane
 
 `volume_by_plane` with a `plane` (or `point_mm` and `normal`) gives the
@@ -479,6 +528,21 @@ without cutting the part. Above is the side the normal points to. With
 `enclosed: true` it also gives what the part holds filled to that line, in
 ml (a cup's pocket below a fill line). For fill marks at several heights,
 call it once per plane (`create_reference_plane` with an offset makes them).
+
+## A cross-section: bores, seals and flow areas
+
+`cross_section` with a `plane` (or `point_mm` and `normal`) cuts temporary
+copies of the part's bodies, or an assembly's components in its coordinates,
+and reports the section from SolidWorks' geometry: each outline (loop) with
+its area, perimeter and box, which loops are holes (`hole`, and `inside`: the
+loop around it, across bodies too), and the net area. Give `axis` (and
+`axis_point_mm`) for each loop's least and greatest distance from it: a tube
+cut square gives two circles, its outer radius and its bore; a piston in a
+bore shows the gap as the bore's least radius less the piston's greatest.
+Don't slice an STL for this: lines and arcs come out exact, and the reply
+compares the loops with SolidWorks' own face areas. An oblique cut through
+a cylinder gives ellipses, read from points (`exact: false`); `include`
+limits it to some bodies or components.
 
 ## A part's mass without a library material (a resin)
 

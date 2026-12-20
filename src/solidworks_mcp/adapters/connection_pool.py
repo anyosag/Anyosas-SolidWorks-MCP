@@ -17,6 +17,7 @@ from .base import (
     AdapterResult,
     AdapterResultStatus,
     ExtrusionParameters,
+    HelixParameters,
     LoftParameters,
     MassProperties,
     RevolveParameters,
@@ -24,6 +25,8 @@ from .base import (
     SolidWorksFeature,
     SolidWorksModel,
     SweepParameters,
+    configurations_kwargs,
+    open_extras,
 )
 
 T = TypeVar("T")
@@ -515,6 +518,7 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open model using pool.
 
@@ -523,18 +527,12 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             list_documents (bool): See ``SolidWorksAdapter.open_model``;
                 passed on only when set.
             summarize (bool): The same.
+            missing_references (str | None): The same.
 
         Returns:
             AdapterResult[SolidWorksModel]: The result produced by the operation.
         """
-        extras = {
-            name: True
-            for name, on in (
-                ("list_documents", list_documents),
-                ("summarize", summarize),
-            )
-            if on
-        }
+        extras = open_extras(list_documents, summarize, missing_references)
         return await self._execute_with_pool(
             "open_model", lambda adapter: adapter.open_model(file_path, **extras)
         )
@@ -545,16 +543,10 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a model read-only using pool."""
-        extras = {
-            name: True
-            for name, on in (
-                ("list_documents", list_documents),
-                ("summarize", summarize),
-            )
-            if on
-        }
+        extras = open_extras(list_documents, summarize, missing_references)
         return await self._execute_with_pool(
             "open_model_read_only",
             lambda adapter: adapter.open_model_read_only(file_path, **extras),
@@ -606,6 +598,7 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
         overwrite_modified_references: bool = False,
         *,
         list_documents: bool = False,
+        list_used: bool = False,
     ) -> AdapterResult[Any]:
         """Close model using pool.
 
@@ -614,11 +607,19 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             overwrite_modified_references (bool): See ``SolidWorksAdapter.close_model``.
             list_documents (bool): See ``SolidWorksAdapter.close_model``;
                 passed on only when set.
+            list_used (bool): The same, for ``metadata["used_documents"]``.
 
         Returns:
             AdapterResult[Any]: The result produced by the operation.
         """
-        extras = {"list_documents": True} if list_documents else {}
+        extras = {
+            name: True
+            for name, wanted in (
+                ("list_documents", list_documents),
+                ("list_used", list_used),
+            )
+            if wanted
+        }
         return await self._execute_with_pool(
             "close_model",
             lambda adapter: adapter.close_model(
@@ -1592,6 +1593,15 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             "list_configurations", lambda adapter: adapter.list_configurations()
         )
 
+    async def manage_configurations(
+        self, action: str, name: str, new_name: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Add, activate, rename or delete a configuration using pool."""
+        return await self._execute_with_pool(
+            "manage_configurations",
+            lambda adapter: adapter.manage_configurations(action, name, new_name),
+        )
+
     async def execute_macro(
         self, params: dict[str, Any]
     ) -> AdapterResult[dict[str, Any]]:
@@ -1658,34 +1668,41 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
 
     # Dimension operations
 
-    async def get_dimension(self, name: str) -> AdapterResult[dict[str, Any]]:
+    async def get_dimension(
+        self, name: str, configurations: str | list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Get dimension using pool.
 
         Args:
             name (str): The name value.
+            configurations (str | list[str] | None): Also read it there.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_pool(
-            "get_dimension", lambda adapter: adapter.get_dimension(name)
+            "get_dimension", lambda adapter: adapter.get_dimension(name, **given)
         )
 
     async def set_dimension(
-        self, name: str, value: float
+        self, name: str, value: float, configurations: str | list[str] | None = None
     ) -> AdapterResult[dict[str, Any]]:
         """Set dimension using pool.
 
         Args:
             name (str): The name value.
             value (float): The value value.
+            configurations (str | list[str] | None): Set it only there.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``old_value``, ``new_value``, ``units``
             and ``kind``.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_pool(
-            "set_dimension", lambda adapter: adapter.set_dimension(name, value)
+            "set_dimension",
+            lambda adapter: adapter.set_dimension(name, value, **given),
         )
 
     async def set_units(self, unit_system: str) -> AdapterResult[dict[str, Any]]:
@@ -1949,6 +1966,31 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             ),
         )
 
+    async def import_model(
+        self,
+        file_path: str,
+        save_path: str | None = None,
+        *,
+        into: str | None = None,
+        overwrite: bool = False,
+        stl_units: str = "mm",
+        stl_kind: str = "solid",
+        max_triangles: int = 200_000,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Import a STEP, IGES, Parasolid or STL file using pool."""
+        return await self._execute_with_pool(
+            "import_model",
+            lambda adapter: adapter.import_model(
+                file_path,
+                save_path,
+                into=into,
+                overwrite=overwrite,
+                stl_units=stl_units,
+                stl_kind=stl_kind,
+                max_triangles=max_triangles,
+            ),
+        )
+
     async def get_save_bodies(
         self, feature_name: str | None = None
     ) -> AdapterResult[dict[str, Any]]:
@@ -1980,11 +2022,19 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             "list_loaded_documents", lambda adapter: adapter.list_loaded_documents()
         )
 
-    async def close_leftover_documents(self) -> AdapterResult[dict[str, Any]]:
-        """Close leftover documents using pool."""
+    async def close_leftover_documents(
+        self, released: list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Close leftover documents using pool.
+
+        Args:
+            released: See ``SolidWorksAdapter.close_leftover_documents``;
+                passed on only when given.
+        """
+        extras = {"released": released} if released else {}
         return await self._execute_with_pool(
             "close_leftover_documents",
-            lambda adapter: adapter.close_leftover_documents(),
+            lambda adapter: adapter.close_leftover_documents(**extras),
         )
 
     async def list_assembly_parts(self) -> AdapterResult[dict[str, Any]]:
@@ -2149,6 +2199,36 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             ),
         )
 
+    async def linear_travel(
+        self,
+        moving: str,
+        direction: list[float],
+        others: list[str] | None = None,
+        axis_frame: str = "assembly",
+        range_mm: list[float] | None = None,
+        step_mm: float = 1.0,
+        tolerance_mm: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Slide a part along a line for its contacts using pool."""
+        return await self._execute_with_pool(
+            "linear_travel",
+            lambda adapter: adapter.linear_travel(
+                moving, direction, others, axis_frame, range_mm, step_mm, tolerance_mm
+            ),
+        )
+
+    async def enclosed_volume(
+        self,
+        components: list[str] | None = None,
+        box_mm: list[float] | None = None,
+        min_volume_mm3: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Measure the cavities components close using pool."""
+        return await self._execute_with_pool(
+            "enclosed_volume",
+            lambda adapter: adapter.enclosed_volume(components, box_mm, min_volume_mm3),
+        )
+
     async def volume_by_plane(
         self,
         plane: str | None = None,
@@ -2163,6 +2243,23 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
             "volume_by_plane",
             lambda adapter: adapter.volume_by_plane(
                 plane, point_mm, normal, bodies, enclosed, density_g_cm3
+            ),
+        )
+
+    async def cross_section(
+        self,
+        plane: str | None = None,
+        point_mm: list[float] | None = None,
+        normal: list[float] | None = None,
+        axis: list[float] | None = None,
+        axis_point_mm: list[float] | None = None,
+        include: list[str] | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Measure the section at a plane using pool."""
+        return await self._execute_with_pool(
+            "cross_section",
+            lambda adapter: adapter.cross_section(
+                plane, point_mm, normal, axis, axis_point_mm, include
             ),
         )
 
@@ -2193,20 +2290,25 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
         )
 
     async def suppress_feature(
-        self, name: str, suppress: bool = True
+        self,
+        name: str,
+        suppress: bool = True,
+        configurations: str | list[str] | None = None,
     ) -> AdapterResult[dict[str, Any]]:
         """Suppress or unsuppress a feature using pool.
 
         Args:
-            name (str): Feature name.
+            name (str): Feature, mate or component name.
             suppress (bool): True to suppress, False to unsuppress.
+            configurations (str | list[str] | None): Change it only there.
 
         Returns:
             AdapterResult[dict[str, Any]]: The result produced by the operation.
         """
+        given = configurations_kwargs(configurations)
         return await self._execute_with_pool(
             "suppress_feature",
-            lambda adapter: adapter.suppress_feature(name, suppress),
+            lambda adapter: adapter.suppress_feature(name, suppress, **given),
         )
 
     async def rename_feature(
@@ -2258,6 +2360,47 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
         return await self._execute_with_pool(
             "set_component_visibility",
             lambda adapter: adapter.set_component_visibility(components, visible),
+        )
+
+    async def replace_component(
+        self,
+        component: str,
+        file_path: str,
+        configuration: str | None = None,
+        all_instances: bool = False,
+        reattach_mates: bool = True,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Replace a component using pool."""
+        return await self._execute_with_pool(
+            "replace_component",
+            lambda adapter: adapter.replace_component(
+                component, file_path, configuration, all_instances, reattach_mates
+            ),
+        )
+
+    async def get_appearance(
+        self, component: str | None = None, body: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Read an appearance using pool."""
+        return await self._execute_with_pool(
+            "get_appearance",
+            lambda adapter: adapter.get_appearance(component, body),
+        )
+
+    async def set_appearance(
+        self,
+        rgb: list[int] | None = None,
+        transparency: float | None = None,
+        preset: str | None = None,
+        component: str | None = None,
+        body: str | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Set an appearance using pool."""
+        return await self._execute_with_pool(
+            "set_appearance",
+            lambda adapter: adapter.set_appearance(
+                rgb, transparency, preset, component, body
+            ),
         )
 
     async def add_mate(
@@ -2368,6 +2511,14 @@ class ConnectionPoolAdapter(SolidWorksAdapter):
                 diameter_offset_mm,
                 start_offset_mm,
             ),
+        )
+
+    async def create_helix(
+        self, params: HelixParameters
+    ) -> AdapterResult[dict[str, Any]]:
+        """Make a helix or spiral using pool."""
+        return await self._execute_with_pool(
+            "create_helix", lambda adapter: adapter.create_helix(params)
         )
 
     async def create_hole_wizard_hole(

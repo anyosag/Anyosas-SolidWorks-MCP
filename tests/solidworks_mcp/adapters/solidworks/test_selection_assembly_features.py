@@ -269,6 +269,40 @@ async def test_subassembly_beyond_depth_limit_is_not_expanded(monkeypatch) -> No
 
 
 @pytest.mark.asyncio
+async def test_depth_zero_lists_the_assembly_own_tree_only(monkeypatch) -> None:
+    """Depth 0 never walks the components (GlauCO: 259 rows came back for it)."""
+    adapter = _build_adapter(monkeypatch)
+
+    walked: list[str] = []
+
+    def _resolve() -> SimpleNamespace:
+        walked.append("PartA-1")
+        return _part_doc(
+            "C:\\mock\\PartA.sldprt", "PartA.SLDPRT", _Feature("B", "Boss")
+        )
+
+    part = SimpleNamespace(Name2="PartA-1", GetModelDoc2=_resolve)
+    sub = _component(
+        "SubAssem-1",
+        _assembly_doc("C:\\mock\\SubAssem.sldasm", "SubAssem.SLDASM", []),
+    )
+    adapter.currentModel = _assembly_doc(
+        "C:\\mock\\Top.sldasm",
+        "Top.SLDASM",
+        [part, sub],
+        _Feature("Mates", "MateGroup"),
+        _Feature("Mate1", "Mate"),
+    )
+
+    result = await adapter.list_features(include_suppressed=False, max_assembly_depth=0)
+
+    assert result.is_success
+    assert [row["name"] for row in result.data] == ["Mates", "Mate1"]
+    assert all(row["component"] is None for row in result.data)
+    assert walked == []
+
+
+@pytest.mark.asyncio
 async def test_unresolvable_component_does_not_fail_the_call(monkeypatch) -> None:
     """A component that can't be resolved yields one UnresolvedComponent row."""
     adapter = _build_adapter(monkeypatch)

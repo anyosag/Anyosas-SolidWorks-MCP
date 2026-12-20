@@ -56,6 +56,14 @@ TASK_DIALOG_CLASS = "DirectUIHWND"
 #: SolidWorks message boxes that close themselves say so in their title, e.g.
 #: "SOLIDWORKS Design 2026 (Automatically dismissing in 5 seconds)".
 _SELF_DISMISSING = re.compile(r"dismissing in (\d+) second", re.IGNORECASE)
+#: SolidWorks' low-memory box ("SOLIDWORKS Design", Yes and No): "Your system
+#: is running critically low on committed memory... Do you want to
+#: continue?". Esc and ``WM_CLOSE`` do nothing on it, and one more opens for
+#: every command SolidWorks refuses (28 stacked, 2026-12-19).
+_LOW_MEMORY = re.compile(
+    r"\blow on (?:committed |virtual |available )?memory\b|\bout of memory\b",
+    re.IGNORECASE,
+)
 #: Extra seconds a self-dismissing dialog gets past its own countdown.
 SELF_DISMISS_GRACE_SECONDS = 2.0
 #: The longest a self-dismissing dialog is left alone, in case its countdown
@@ -113,6 +121,11 @@ class DialogInfo:
         text = " ".join(t for t in self.texts if t)
         head = f"'{self.title}'" if self.title else "a dialog"
         return f"{head}: {text}" if text else head
+
+    @property
+    def low_memory(self) -> bool:
+        """Whether this is SolidWorks' low-memory box (:data:`_LOW_MEMORY`)."""
+        return any(_LOW_MEMORY.search(t) for t in [self.title, *self.texts])
 
 
 def _text(user32: Any, hwnd: int) -> str:
@@ -248,6 +261,33 @@ def describe_dialog(
             if info.texts:
                 info.text_source = "ui_automation"
     return info
+
+
+def low_memory_dialog(
+    window: SolidWorksWindow,
+    user32: Any,
+    read_text: AccessibleReader | None = None,
+) -> DialogInfo | None:
+    """SolidWorks' low-memory box, when it is open now.
+
+    Win32 only, plus UI Automation for a task dialog's text when
+    ``read_text`` is given; nothing is read unless SolidWorks' frame is
+    disabled by a modal dialog (:func:`find_modal_dialogs`).
+
+    Args:
+        window: The connected SolidWorks' frame.
+        user32: The ``user32`` to use.
+        read_text: Reads a task dialog's texts (:func:`read_accessible`).
+
+    Returns:
+        DialogInfo | None: The first open dialog whose text says SolidWorks
+        is low on memory, or None.
+    """
+    for hwnd in find_modal_dialogs(window, user32):
+        info = describe_dialog(user32, hwnd, read_text)
+        if info.low_memory:
+            return info
+    return None
 
 
 def accessible_names(automation: Any, hwnd: int) -> AccessibleNames:

@@ -171,6 +171,19 @@ async def test_an_assembly_keeps_its_tree_and_the_newest_of_each_document(
     }
 
 
+async def test_depth_zero_gives_an_assembly_its_own_tree_only(
+    list_features: Any,
+) -> None:
+    adapter, tool = list_features
+    await adapter.open_model("C:\\mock\\Assem1.sldasm")
+
+    reply = await tool({"max_assembly_depth": 0})
+
+    assert {row["component"] for row in reply["features"]} == {None}
+    assert reply["total"] == 5
+    assert "assembly_tree" not in reply
+
+
 def test_newest_follows_the_tree_position_not_the_list_order() -> None:
     # The adapter's fallback walk lists the features it found newest first.
     rows = [_row("Boss-Extrude1", "Extrusion", 1), _row("Sketch1", "ProfileFeature", 0)]
@@ -182,7 +195,13 @@ def test_newest_follows_the_tree_position_not_the_list_order() -> None:
 
 
 @pytest.mark.parametrize(
-    "arguments", [{"last": 0}, {"types": []}, {"types": ["Extrusion", "  "]}]
+    "arguments",
+    [
+        {"last": 0},
+        {"types": []},
+        {"types": ["Extrusion", "  "]},
+        {"max_assembly_depth": -1},
+    ],
 )
 async def test_bad_filters_are_refused(list_features: Any, arguments: dict) -> None:
     adapter, tool = list_features

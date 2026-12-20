@@ -157,6 +157,7 @@ Save a picture of the active model, in a standard view or as it is on screen, as
 | `up` | `List[float]?` | — | `None` | With view_direction: the model direction shown pointing up, [x, y, z], at an angle to view_direction. Left out: +Y, or +Z with up_axis z |
 | `up_axis` | `Literal['y', 'z']` | — | `y` | Which model axis is up. y: SolidWorks' standard views. z: for a part modelled Z-up, every standard view is turned so +Z is up (front looks from -Y, top from +Z, isometric from [1, -1, 1]) |
 | `hide_components` | `List[str]?` | — | `None` | Assembly only: hide these components for the picture only, e.g. ["cover-1"] for a cover-off view, by the names list_components gives; they are shown again afterwards, also when the picture fails |
+| `inline` | `bool` | — | `True` | Send the picture back in the reply too, so you see it without reading the file. PNG or JPG up to 2 MB; false only writes the file. In execute_workflow only the last picture comes back, plus those of steps that set this true |
 
 **Sample call:**
 

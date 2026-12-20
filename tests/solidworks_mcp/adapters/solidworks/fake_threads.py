@@ -6,6 +6,11 @@ Geometry is in metres, as SolidWorks gives it. A part is built from
 (``CreateDefinition(87)``), thread features (``CreateFeature``) and Hole
 Wizard holes (``HoleWizard5``); each changes the body's volume by a set
 amount, so the cleanup checks of D10 can be driven.
+
+Rebuilds are logged (``FakePart.rebuilds``). A feature made ``out_of_date``
+takes its ``fails`` code (``swFeatureError_e``) when a rebuild reaches it:
+``EditRebuild3`` reaches only the features out of date, ``ForceRebuild3``
+every one. ``GetWhatsWrong`` lists the features holding a code.
 """
 
 from __future__ import annotations
@@ -181,6 +186,16 @@ class FakeFeature:
         self.selected = False
         self.extra = extra
         self.subs: list[Any] = extra.get("subs", [])
+        #: The code ``GetWhatsWrong`` lists; the one the next rebuild gives.
+        self.error_code = 0
+        self.fails = int(extra.get("fails", 0))
+        self.out_of_date = bool(extra.get("out_of_date", False))
+        self.rebuilt = 0
+
+    def rebuild(self) -> None:
+        self.error_code = self.fails
+        self.out_of_date = False
+        self.rebuilt += 1
 
     def Select2(self, _append: bool, _mark: int) -> bool:  # noqa: N802 - COM name
         self.part.selected = [self]
@@ -238,7 +253,11 @@ class FakeFeatureManager:
         count = sum(1 for f in self.part.features if f.kind == "Thread") + 1
         return self.part.add_feature(
             FakeFeature(
-                f"Thread{count}", "Thread", self.part, faces=_thread_faces(data)
+                f"Thread{count}",
+                "Thread",
+                self.part,
+                faces=_thread_faces(data),
+                fails=self.part.thread_error,
             ),
             self.part.thread_volume,
         )
@@ -250,9 +269,9 @@ class FakeFeatureManager:
         self.hole_calls.append(args)
         if self.part.hole is None or args[3] not in self.part.hole_sizes:
             return None
-        return self.part.add_feature(
-            self.part.hole(self.part, args), self.part.hole_volume
-        )
+        hole = self.part.hole(self.part, args)
+        hole.fails = self.part.hole_error
+        return self.part.add_feature(hole, self.part.hole_volume)
 
 
 class FakeSelectionManager:
@@ -273,6 +292,9 @@ class FakeExtension:
         self.deletes: list[int] = []
 
     def SelectByRay(self, *args: Any) -> bool:  # noqa: N802 - COM name
+        """A face ray (``swSelFACES``, the hole's pick) selects ``ray_hits`` faces."""
+        if args[7] != 2:  # an edge's ray (threads' pick) meets nothing here
+            return False
         self.rays.append(args)
         self.part.selected = ["face"] * self.part.ray_hits
         return self.part.ray_hits > 0
@@ -289,6 +311,19 @@ class FakeExtension:
                 if not self.part.keep_on_delete:
                     self.part.remove_feature(gone)
         self.part.selected = []
+        return True
+
+    def _wrong(self) -> list[Any]:
+        return [f for f in self.part.features if getattr(f, "error_code", 0)]
+
+    def GetWhatsWrongCount(self) -> int:  # noqa: N802 - COM name
+        return len(self._wrong())
+
+    def GetWhatsWrong(self, feats: Any, codes: Any, warns: Any) -> bool:  # noqa: N802
+        wrong = self._wrong()
+        feats.value = tuple(wrong)
+        codes.value = tuple(f.error_code for f in wrong)
+        warns.value = tuple(False for _ in wrong)
         return True
 
 
@@ -317,12 +352,16 @@ class FakePart:
         self.refuse_thread = False
         self.refused_leaves_feature = False
         self.thread_volume = -268.0
+        #: The ``swFeatureError_e`` a new thread or hole rebuilds with (0: none).
+        self.thread_error = 0
+        self.hole_error = 0
         self.hole: Any = None
         self.hole_sizes = {"M3", "M4"}
         self.hole_volume = -90.792
         self.ray_hits = 1
         self.keep_on_delete = False
-        self.rebuilds = 0
+        #: ``EditRebuild3`` / ``ForceRebuild3``, in the order called.
+        self.rebuilds: list[str] = []
         self.stamp = 1
         self.edited: list[Any] = []
         self.FeatureManager = FakeFeatureManager(self)
@@ -332,6 +371,8 @@ class FakePart:
         self.dimensions: list[tuple[str, tuple[float, ...]]] = []
 
     def add_feature(self, feature: Any, volume_change: float) -> Any:
+        """Add ``feature``, out of date until a rebuild reaches it."""
+        feature.out_of_date = True
         self.features.append(feature)
         self.volumes[id(feature)] = volume_change
         self.body.volume_mm3 += volume_change
@@ -353,9 +394,18 @@ class FakePart:
     def GetUpdateStamp(self) -> int:  # noqa: N802 - COM name
         return self.stamp
 
+    def _rebuild(self, features: list[Any]) -> bool:
+        for feature in features:
+            feature.rebuild()
+        return not any(f.error_code for f in self.features)
+
     def ForceRebuild3(self, _top_only: bool) -> bool:  # noqa: N802 - COM name
-        self.rebuilds += 1
-        return True
+        self.rebuilds.append("ForceRebuild3")
+        return self._rebuild(self.features)
+
+    def EditRebuild3(self) -> bool:  # noqa: N802 - COM name
+        self.rebuilds.append("EditRebuild3")
+        return self._rebuild([f for f in self.features if f.out_of_date])
 
     def ClearSelection2(self, _all: bool) -> bool:  # noqa: N802 - COM name
         self.selected = []

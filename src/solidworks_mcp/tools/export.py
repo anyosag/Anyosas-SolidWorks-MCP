@@ -691,6 +691,52 @@ def _partial_mesh_warning(mesh_check: dict[str, Any]) -> str | None:
     )
 
 
+#: A section picture taken while SolidWorks was minimized came out
+#: unreadable on the MMPLA Lid build (2026-12-06), though other pictures
+#: render while it is minimized (COM pitfall #38).
+_MINIMIZED_SECTION_WARNING = (
+    "SolidWorks was minimized, and a section picture taken that way has come "
+    "out unreadable. If this one is, restore SolidWorks with "
+    "set_solidworks_window (it comes up on the user's screen, so ask first), "
+    "take the picture again, then minimize it again."
+)
+
+#: A model lies flat in XY when its Z size is at most this share of its
+#: smaller X or Y size: a lid, plate or tray modelled Z-up.
+_FLAT_SHARE = 0.5
+
+
+def _side_view_warning(view: str, size_mm: Any) -> str | None:
+    """Why a top or bottom view of a model lying flat in XY shows its side.
+
+    SolidWorks' standard views are Y-up, so 'top' and 'bottom' look along Y.
+    The MMPLA Lid, modelled Z-up, came out as a side view from 'bottom'
+    (2026-12-06). Only asked when the call left ``up_axis`` out.
+
+    Args:
+        view: The standard view, lower case.
+        size_mm: The adapter's ``model_size_mm``, ``[x, y, z]``, or None.
+
+    Returns:
+        str | None: The warning, or None for another view, an unread size or
+        a model that doesn't lie flat in XY.
+    """
+    if view not in ("top", "bottom") or not isinstance(size_mm, list | tuple):
+        return None
+    if len(size_mm) != 3 or not all(isinstance(v, int | float) for v in size_mm):
+        return None
+    x, y, z = (float(v) for v in size_mm)
+    if z <= 0 or z > _FLAT_SHARE * min(x, y):
+        return None
+    sign = "+" if view == "top" else "-"
+    return (
+        f"'{view}' looks from {sign}Y, as SolidWorks' standard views are Y-up, but "
+        f"this model lies flat in XY ({x:g} x {y:g} mm, {z:g} mm in Z), so it looks "
+        "modelled Z-up and the picture shows its side. Give up_axis 'z' to look "
+        f"from {sign}Z; give up_axis 'y' to keep this view without this warning."
+    )
+
+
 async def register_export_tools(
     mcp: FastMCP, adapter: SolidWorksAdapter, config: dict[str, Any]
 ) -> int:
@@ -1085,6 +1131,17 @@ async def register_export_tools(
                     "picture; show them with set_component_visibility (visible: "
                     "true)."
                 )
+            if (
+                "up_axis" not in input_data.model_fields_set
+                and input_data.view_direction is None
+            ):
+                side = _side_view_warning(
+                    input_data.view_orientation.lower(), data.get("model_size_mm")
+                )
+                if side:
+                    warnings.append(side)
+            if isinstance(section, dict) and data.get("window_state") == "minimized":
+                warnings.append(_MINIMIZED_SECTION_WARNING)
             if warnings:
                 reply["warning"] = " ".join(warnings)
             return _with_picture(reply, send)

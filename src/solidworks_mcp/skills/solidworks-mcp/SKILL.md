@@ -75,6 +75,28 @@ the degrees between instances), `pattern_linear` (rows and grids) or
 (it carries them). Labels: `emboss_text` raises or engraves text in one
 call; `add_sketch_text` writes it into a sketch of its own.
 
+Springs and coils: `create_spring` models a compression spring in one call
+(wire, outer or mean diameter, pitch, active coils; closed ends by default,
+or closed and ground flat) and reports its free length and the hand
+built; size it first with `calculate_spring` (no SolidWorks). For another
+coil, draw the path with `create_helix` and sweep a round wire along it
+with `create_sweep` and `circular_profile_diameter_mm`.
+
+Variants in one file (a part or assembly at rest and pressed):
+`manage_configurations` adds, activates, renames or deletes
+configurations. `set_dimension`, `get_dimension` and `suppress_feature`
+take `configurations` ("this", "all" or names) and reply
+`by_configuration`; a distance or angle mate's value is the `dimension`
+`add_mate` returns. With several configurations, always give
+`configurations`.
+
+A supplier's STEP, IGES, Parasolid or STL: `import_model` writes a .SLDPRT
+first, then opens it or adds it to the active part or assembly (`into`).
+STL has no units: give `stl_units` and check `data.stl.mesh.size_mm`.
+Colours for pictures: `set_appearance` on the part, one `body` or one
+assembly `component`, then `export_image`. `replace_component` swaps a
+component's file and names the mates that broke.
+
 To change a model that exists, edit in place (`edit_feature`,
 `edit_sketch`, `set_rollback`) rather than deleting and re-creating, which
 takes dependents with it.
@@ -106,9 +128,15 @@ Consecutive sketch-entity steps (`add_line`, `add_circle`, `add_rectangle`,
 `add_arc`, `add_centerline`) are drawn in one SolidWorks operation. It stops at the first failed step and reports that step's
 `error_type` and `hint`; the error's `data.steps` shows what ran. With
 `rollback_on_error` it then deletes the features and sketches the earlier
-steps added. Each step's entry is a summary (status, message, its own
+steps added. With `skip_repeated_saves`, a save step is skipped when a
+later step saves the same document again with only modelling steps
+between, so a long build writes its file once (a big part's save takes
+seconds). Each step's entry is a summary (status, message, its own
 warning, small facts and checks such as `measured_change` and an export's
-file and mesh checks; `detail: "full"` gives whole replies), and `warnings` lists
+file and mesh checks, and a read step's answer: the volume, area, mass
+and centre of mass of `get_mass_properties`, the checks of
+`verify_model`, a list tool's list; `detail: "full"` gives whole
+replies), and `warnings` lists
 each warning once. Read them, including each feature's
 `measured_change`, before the next call. The last `export_image` picture
 comes back in the reply (`export_image` alone returns its picture too), so
@@ -127,6 +155,8 @@ Worked sequences for parts, assemblies and drawings:
 - Find edges with `query_geometry` before `select_edges`, so the rules hit
   the first time.
 - Call `verify_model` once, at the end, with every value you expect.
+- A read step in a workflow (`get_mass_properties`, `verify_model`, a
+  list) keeps its answer in the summary: read it there, not in a new call.
 - Long lists (`list_features`, `get_sketch` segments, `list_components`)
   come 50 at a time with `truncated` and `next_offset`; filter (`types`,
   `last`) before paging with `offset`.
@@ -181,13 +211,26 @@ that the geometry is what you meant. After a feature:
   assembly `component_count`, `mate_count`, `no_interference`. Work out the
   expected values before building. A `fail` verdict still has
   `status: success`; read `verdict`.
-- For one size, `measure_entities` or `get_dimension`.
+- For one size, `measure_entities` or `get_dimension`. A dimension with
+  `kind: number` and `units: null` is a plain number, such as a thread's
+  turns.
+- Cross-sections (bores, seals, flow areas): `cross_section` with a `plane`
+  and an `axis` gives each outline's area, perimeter, radii and holes from
+  SolidWorks' geometry. Don't slice an STL for this.
+- Moving parts: `rotation_clearance` turns a part about a hinge and
+  `linear_travel` slides one along a line; each gives the first contact each
+  way and the free travel. `enclosed_volume` gives the space components
+  close between them (a dose is rest minus pressed); none closed is a leak.
 
 ## When something fails
 
 Every error carries `error_type` and a `hint`; follow the hint. The common
 ones, and `rebuild_model`, `undo` and what to tell the user:
 [references/errors-and-limits.md](references/errors-and-limits.md).
+Old or team files: on `host_unreachable`, call `open_model` again with
+`missing_references: "skip"`; `list_references` lists `unreachable` paths
+without waiting. `server_info` says which version and commit the server
+runs.
 
 ## What doesn't work yet
 

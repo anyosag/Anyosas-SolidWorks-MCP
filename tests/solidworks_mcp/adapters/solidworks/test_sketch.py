@@ -2658,6 +2658,30 @@ def test_an_arc_and_a_point_keep_the_point_on_the_arc() -> None:
     assert parts.manager.calls[0][0] == [parts.arc, parts.centerline.end]
 
 
+def test_midpoint_ties_a_circle_by_its_centre_to_the_line() -> None:
+    adapter, parts = _mmpla_adapter()
+
+    result = sketch._add_sketch_constraint_impl(
+        adapter, "Circle_1", "Centerline_2", "midpoint"
+    )
+
+    assert result.is_success, result.error
+    assert result.data["entities"] == ["Circle_1.center", "Centerline_2"]
+    entities, kind = parts.manager.calls[0]
+    assert kind == 12 and entities == [parts.circle.center, parts.centerline]
+
+
+def test_midpoint_keeps_a_point_and_an_arc_as_given() -> None:
+    adapter, parts = _mmpla_adapter()
+
+    result = sketch._add_sketch_constraint_impl(
+        adapter, "Centerline_2.end", "Arc_3", "midpoint"
+    )
+
+    assert result.data["entities"] == ["Centerline_2.end", "Arc_3"]
+    assert parts.manager.calls[0][0] == [parts.centerline.end, parts.arc]
+
+
 def test_a_relation_that_adds_nothing_and_moves_nothing_is_an_error() -> None:
     adapter, _parts = _mmpla_adapter(adds=False)
 

@@ -33,6 +33,16 @@ where ``FaceInSurfaceSense`` read True, and the surface normal itself where
 it read False: the opposite of what the API help says. Reading the normal
 from values 3-5 (the first principal direction) made the circle between a
 cylinder and the cone on it read concave.
+
+Every read goes through ``IDispatch.Invoke`` (``raw_dispatch.call``), and
+the faces ``GetTwoAdjacentFaces2`` hands back are never wrapped. Through
+pywin32's wrappers each edge also paid a ``GetIDsOfNames`` to flag
+``GetTwoAdjacentFaces2``, a wrap of about two round trips for each of its
+faces, and another flag for ``GetClosestPointOn`` on the second face: about
+13 round trips an edge between a flat face and a curved one, counted from
+the code, against 6 or 7 now (a wrap took 8.9 ms and a round trip 4.4 ms,
+``raw_dispatch``). On MMPLA_Base_v38 (2026-12-15) one ``select_edges`` read
+the convexity of 1,778 well rims.
 """
 
 from __future__ import annotations
@@ -43,7 +53,7 @@ from typing import Any
 from . import limits
 from .com_utils import as_list
 from .com_utils import attempt as _attempt
-from .com_utils import flag as _flag
+from .raw_dispatch import call
 
 Vector = tuple[float, float, float]
 
@@ -120,19 +130,20 @@ class ConvexityReader:
 
     Args:
         adapter: A connected adapter with a ``currentModel``.
-        flag_once: ``(obj, name)``: flag a member once (``PartIndex.flag_once``).
     """
 
-    def __init__(self, adapter: Any, flag_once: Any = None) -> None:
+    def __init__(self, adapter: Any) -> None:
         self._adapter = adapter
-        self._flag_once = flag_once or (lambda obj, name: _flag(adapter, obj, name))
         self.reads = 0
 
-    def _closest(self, entity: Any, point: Vector) -> Vector | None:
+    def _closest(self, entity: Any, interface: str, point: Vector) -> Vector | None:
+        """``GetClosestPointOn`` of an edge (``"IEdge"``) or a face (``"IFace2"``)."""
         limits.check("reading edge convexity")
-        self._flag_once(entity, "GetClosestPointOn")
         self.reads += 1
-        found = _attempt(self._adapter, lambda: list(entity.GetClosestPointOn(*point)))
+        found = _attempt(
+            self._adapter,
+            lambda: list(call(entity, interface, "GetClosestPointOn", *point)),
+        )
         if not found or len(found) < 3:
             return None
         return (float(found[0]), float(found[1]), float(found[2]))
@@ -165,7 +176,7 @@ class ConvexityReader:
             if towards is None:
                 return None
             point = _add(c, towards, r)
-            on_edge = self._closest(edge, point)
+            on_edge = self._closest(edge, "IEdge", point)
             if on_edge is None:
                 return None
             if math.dist(on_edge, point) > 1e-6:  # the arc runs the other way
@@ -181,7 +192,7 @@ class ConvexityReader:
         w2 = _cross(e, w1)
         total: Vector = (0.0, 0.0, 0.0)
         for d in (w1, w2, (-w1[0], -w1[1], -w1[2]), (-w2[0], -w2[1], -w2[2])):
-            found = self._closest(face, _add(point, d, STEP_M))
+            found = self._closest(face, "IFace2", _add(point, d, STEP_M))
             if found is None:
                 return None
             total = _add(total, _add(found, point, -1.0))
@@ -192,7 +203,7 @@ class ConvexityReader:
 
     def flat_normal(self, face: Any) -> Vector | None:
         """``IFace2.Normal`` (outward), or None for a curved face."""
-        raw = as_list(_attempt(self._adapter, lambda: face.Normal))
+        raw = as_list(_attempt(self._adapter, lambda: call(face, "IFace2", "Normal")))
         self.reads += 1
         if len(raw) < 3:
             return None
@@ -200,16 +211,18 @@ class ConvexityReader:
 
     def curved_normal(self, face: Any, point: Vector) -> Vector | None:
         """A curved face's outward normal at ``point``, or None when it doesn't read."""
-        self._flag_once(face, "GetSurface")
-        self._flag_once(face, "FaceInSurfaceSense")
-        surface = _attempt(self._adapter, lambda: face.GetSurface())
+        surface = _attempt(self._adapter, lambda: call(face, "IFace2", "GetSurface"))
         if surface is None:
             return None
-        _flag(self._adapter, surface, "EvaluateAtPoint")
         values = as_list(
-            _attempt(self._adapter, lambda: surface.EvaluateAtPoint(*point))
+            _attempt(
+                self._adapter,
+                lambda: call(surface, "ISurface", "EvaluateAtPoint", *point),
+            )
         )
-        same = _attempt(self._adapter, lambda: face.FaceInSurfaceSense())
+        same = _attempt(
+            self._adapter, lambda: call(face, "IFace2", "FaceInSurfaceSense")
+        )
         self.reads += 3
         if len(values) < 3 or not isinstance(same, bool):
             return None
@@ -226,8 +239,9 @@ class ConvexityReader:
         return info["convexity"]
 
     def _read(self, edge: Any, info: dict[str, Any]) -> str | None:
-        self._flag_once(edge, "GetTwoAdjacentFaces2")
-        faces = as_list(_attempt(self._adapter, lambda: edge.GetTwoAdjacentFaces2()))
+        faces = as_list(
+            _attempt(self._adapter, lambda: call(edge, "IEdge", "GetTwoAdjacentFaces2"))
+        )
         self.reads += 1
         if len(faces) != 2 or any(face is None for face in faces):
             return None

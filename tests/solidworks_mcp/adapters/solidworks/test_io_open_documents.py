@@ -300,6 +300,23 @@ async def test_close_model_lists_what_is_left() -> None:
     assert closed.metadata["open_documents"] == [{**RACK, "active": True}]
 
 
+async def test_close_model_reads_what_an_assembly_held_before_it_closes() -> None:
+    from .fake_documents import FakeComponent
+
+    app, part, rack = _session()
+    pin = app.documents[2]
+    rack.components = [FakeComponent("Pin-1", pin), FakeComponent("Pin-2", pin)]
+    app.active = rack
+
+    closed = await _io(_Harness(app, rack)).close_model(list_used=True)
+    plain = await _io(_Harness(app, part)).close_model(list_used=True)
+
+    assert closed.is_success, closed.error
+    assert closed.metadata["used_documents"] == ["C:/work/Pin.SLDPRT"]
+    assert app.closed == ["Rack.SLDASM", "Bracket.SLDPRT"]
+    assert plain.metadata["used_documents"] == []
+
+
 async def test_a_close_whose_save_needs_confirming_closes_and_lists_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

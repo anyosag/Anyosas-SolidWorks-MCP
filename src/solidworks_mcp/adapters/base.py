@@ -14,7 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AdapterHealth(BaseModel):
@@ -281,15 +281,65 @@ class SweepParameters(BaseModel):
 
     Attributes:
         merge_result (bool): The merge result value.
-        path (str): The path value.
+        path (str): The path: a sketch, or a curve feature such as a helix.
         twist_along_path (bool): The twist along path value.
         twist_angle (float): The twist angle value.
+        circular_profile_diameter (float | None): Sweep a circle of this
+            diameter (mm) along the path instead of a profile sketch.
     """
 
     path: str
     twist_along_path: bool = False
     twist_angle: float = 0.0
     merge_result: bool = True
+    circular_profile_diameter: float | None = None
+
+
+class HelixParameters(BaseModel):
+    """Parameters for a helix or spiral built on a new circle sketch.
+
+    A constant-pitch helix has two of ``pitch_mm``, ``height_mm`` and
+    ``revolutions`` (the third follows); a spiral has ``pitch_mm`` (the gap
+    between turns) and ``revolutions``; a variable-pitch helix has
+    ``regions`` and ``first_pitch_mm``.
+
+    Attributes:
+        plane (str): The plane the base circle is drawn on, as
+            ``create_sketch`` takes it; the helix runs along its normal.
+        center_mm (list[float]): The circle's centre [x, y], mm, in the
+            plane's sketch coordinates.
+        diameter_mm (float): The circle's diameter (the helix's at its start).
+        pitch_mm (float | None): Distance between turns, mm.
+        height_mm (float | None): Length along the axis, mm.
+        revolutions (float | None): Number of turns.
+        spiral (bool): A flat spiral in the plane instead of a helix.
+        start_angle_deg (float): Where on the circle it starts, degrees.
+        clockwise (bool): SolidWorks' Clockwise option.
+        reverse_direction (bool): Run against the plane's normal.
+        taper_angle_deg (float): Taper; positive widens the helix.
+        hand (str | None): ``right`` or ``left``: build that hand, whichever
+            way SolidWorks' Clockwise turns out to go (overrides
+            ``clockwise``).
+        regions (list[list[float]] | None): Variable pitch: [revolutions,
+            height mm] counted from the start, the first [0, 0].
+        first_pitch_mm (float | None): A variable-pitch helix's pitch at its
+            start, mm.
+    """
+
+    plane: str = "Top"
+    center_mm: list[float] = Field(default_factory=lambda: [0.0, 0.0])
+    diameter_mm: float
+    pitch_mm: float | None = None
+    height_mm: float | None = None
+    revolutions: float | None = None
+    spiral: bool = False
+    start_angle_deg: float = 0.0
+    clockwise: bool = False
+    reverse_direction: bool = False
+    taper_angle_deg: float = 0.0
+    hand: str | None = None
+    regions: list[list[float]] | None = None
+    first_pitch_mm: float | None = None
 
 
 class LoftParameters(BaseModel):
@@ -328,6 +378,37 @@ class MassProperties(BaseModel):
     center_of_mass: list[float]  # [x, y, z]
     moments_of_inertia: dict[str, float]
     principal_axes: dict[str, list[float]] | None = None
+
+
+def configurations_kwargs(
+    configurations: str | list[str] | None,
+) -> dict[str, str | list[str]]:
+    """``{"configurations": ...}`` when given, else nothing.
+
+    ``get_dimension``, ``set_dimension`` and ``suppress_feature`` gained a
+    ``configurations`` argument; passing it only when given keeps adapters
+    (and test doubles) written without it working.
+    """
+    return {} if configurations is None else {"configurations": configurations}
+
+
+def open_extras(
+    list_documents: bool, summarize: bool, missing_references: str | None
+) -> dict[str, Any]:
+    """The ``open_model`` keywords a wrapper passes on: only those set.
+
+    Passing one left at its default would break an adapter that doesn't take
+    it, so the circuit breaker and the connection pool call the adapter as
+    before unless the caller asked for more.
+    """
+    extras: dict[str, Any] = {
+        name: True
+        for name, on in (("list_documents", list_documents), ("summarize", summarize))
+        if on
+    }
+    if missing_references is not None:
+        extras["missing_references"] = missing_references
+    return extras
 
 
 class SolidWorksAdapter(ABC):
@@ -417,6 +498,7 @@ class SolidWorksAdapter(ABC):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a SolidWorks model (part, assembly, or drawing).
 
@@ -428,6 +510,12 @@ class SolidWorksAdapter(ABC):
             summarize (bool): Also return the opened document's own feature
                 rows and solid-body names in ``metadata["contents"]``
                 (``features``, ``bodies``).
+            missing_references (str | None): Check the file's references
+                before opening, into ``metadata["reference_check"]``:
+                ``"ask"`` refuses (nothing opened, ``host_unreachable``) when
+                SolidWorks would wait on a network host that doesn't answer,
+                ``"skip"`` opens without looking for missing references,
+                ``"search"`` opens as usual. None checks nothing.
 
         Returns:
             AdapterResult[SolidWorksModel]: The result produced by the operation.
@@ -440,6 +528,7 @@ class SolidWorksAdapter(ABC):
         *,
         list_documents: bool = False,
         summarize: bool = False,
+        missing_references: str | None = None,
     ) -> AdapterResult[SolidWorksModel]:
         """Open a SolidWorks model read-only, so nothing can be saved over it.
 
@@ -447,6 +536,7 @@ class SolidWorksAdapter(ABC):
             file_path (str): Path to the ``.sldprt``, ``.sldasm`` or ``.slddrw``.
             list_documents (bool): As for ``open_model``.
             summarize (bool): As for ``open_model``.
+            missing_references (str | None): As for ``open_model``.
 
         Returns:
             AdapterResult[SolidWorksModel]: The opened model; its
@@ -544,6 +634,7 @@ class SolidWorksAdapter(ABC):
         overwrite_modified_references: bool = False,
         *,
         list_documents: bool = False,
+        list_used: bool = False,
     ) -> AdapterResult[Any]:
         """Close the current model.
 
@@ -555,6 +646,9 @@ class SolidWorksAdapter(ABC):
                 them in ``data.files``. Defaults to False.
             list_documents (bool): Also return the documents still open in
                 ``metadata["open_documents"]`` (see ``open_model``).
+            list_used (bool): Also return the files a closed assembly held as
+                components in ``metadata["used_documents"]``, for
+                ``close_leftover_documents``.
 
         Returns:
             AdapterResult[Any]: The result produced by the operation.
@@ -623,10 +717,11 @@ class SolidWorksAdapter(ABC):
             include_suppressed (bool): The include suppressed value. Defaults to False.
                 Applied independently to the assembly's own features and to
                 each component's features.
-            max_assembly_depth (int): How many levels of sub-assembly to
-                recurse into. Defaults to 2. Ignored for Part documents. A
-                component beyond the configured depth still appears in the
-                result as a single descriptor (name + path), not expanded.
+            max_assembly_depth (int): How many levels of components to
+                list. Defaults to 2. Ignored for Part documents. 0 lists the
+                assembly's own features only. A sub-assembly beyond the
+                configured depth still appears in the result as a single
+                descriptor (name + path), not expanded.
 
         Returns:
             AdapterResult[list[dict[str, Any]]]: The result produced by the operation.
@@ -2001,6 +2096,79 @@ class SolidWorksAdapter(ABC):
             error="set_component_visibility is not implemented by this adapter",
         )
 
+    async def replace_component(
+        self,
+        component: str,
+        file_path: str,
+        configuration: str | None = None,
+        all_instances: bool = False,
+        reattach_mates: bool = True,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Replace a top-level component of the active assembly with another file.
+
+        Args:
+            component (str): Instance name, as ``list_components`` reports it.
+            file_path (str): The ``.sldprt`` or ``.sldasm`` that takes its place.
+            configuration (str | None): The new file's configuration; None
+                matches by name.
+            all_instances (bool): Replace every instance of the old file.
+            reattach_mates (bool): Let SolidWorks reattach its mates.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``replaced``, ``component``,
+            ``new_components``, ``mate_errors``, ``mates_removed`` and
+            ``mates``, or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="replace_component is not implemented by this adapter",
+        )
+
+    async def get_appearance(
+        self, component: str | None = None, body: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Read the colour of the active part, one of its bodies, or a component.
+
+        Args:
+            component (str | None): A component of the active assembly; None
+                there lists every top-level component.
+            body (str | None): A solid body of the active part.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``scope``, ``rgb``, ``hex``,
+            ``transparency``, ``lighting`` and ``source``; or ``components``.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="get_appearance is not implemented by this adapter",
+        )
+
+    async def set_appearance(
+        self,
+        rgb: list[int] | None = None,
+        transparency: float | None = None,
+        preset: str | None = None,
+        component: str | None = None,
+        body: str | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Colour the active part, one of its bodies, or a component, and read it back.
+
+        Args:
+            rgb (list[int] | None): The colour, three whole numbers 0-255.
+            transparency (float | None): 0 solid to 1 clear.
+            preset (str | None): A ready look (``appearance.PRESETS``).
+            component (str | None): A component of the active assembly.
+            body (str | None): A solid body of the active part.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``scope``, the values read back,
+            ``before`` and ``method``, or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="set_appearance is not implemented by this adapter",
+        )
+
     async def set_component_transform(
         self,
         component: str,
@@ -2209,6 +2377,41 @@ class SolidWorksAdapter(ABC):
             error="save_body_as_part is not implemented by this adapter",
         )
 
+    async def import_model(
+        self,
+        file_path: str,
+        save_path: str | None = None,
+        *,
+        into: str | None = None,
+        overwrite: bool = False,
+        stl_units: str = "mm",
+        stl_kind: str = "solid",
+        max_triangles: int = 200_000,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Import a STEP, IGES, Parasolid or STL file as a saved ``.SLDPRT``.
+
+        Args:
+            file_path (str): The file to import.
+            save_path (str | None): The ``.sldprt`` to write, or its folder;
+                beside the file when None.
+            into (str | None): None leaves the new part open and active;
+                ``part`` or ``assembly`` needs that document active and
+                closes the new part again, for an insert.
+            overwrite (bool): Replace a ``.SLDPRT`` already there.
+            stl_units (str): For STL, the unit its numbers are in.
+            stl_kind (str): For STL, ``solid``, ``surface`` or ``graphics``.
+            max_triangles (int): For an STL solid or surface, the most
+                triangles.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The file written, its bodies and
+            volume, or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="import_model is not implemented by this adapter",
+        )
+
     async def get_save_bodies(
         self, feature_name: str | None = None
     ) -> AdapterResult[dict[str, Any]]:
@@ -2273,12 +2476,20 @@ class SolidWorksAdapter(ABC):
             error="list_loaded_documents is not implemented by this adapter",
         )
 
-    async def close_leftover_documents(self) -> AdapterResult[dict[str, Any]]:
+    async def close_leftover_documents(
+        self, released: list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Close loaded documents with no window that no open document uses.
 
+        Args:
+            released: Paths a just-closed assembly held (``close_model``'s
+                ``metadata["used_documents"]``), closed too when no open
+                document uses them and they have no unsaved changes, even
+                with a window of their own.
+
         Returns:
-            AdapterResult[dict[str, Any]]: ``closed``, ``still_loaded`` and
-            ``kept_modified``, or error.
+            AdapterResult[dict[str, Any]]: ``closed``, ``still_loaded``,
+            ``kept_modified`` and ``in_use``, or error.
         """
         return AdapterResult(
             status=AdapterResultStatus.ERROR,
@@ -2559,6 +2770,61 @@ class SolidWorksAdapter(ABC):
             error="rotation_clearance is not implemented by this adapter",
         )
 
+    async def linear_travel(
+        self,
+        moving: str,
+        direction: list[float],
+        others: list[str] | None = None,
+        axis_frame: str = "assembly",
+        range_mm: list[float] | None = None,
+        step_mm: float = 1.0,
+        tolerance_mm: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Slide a body (part) or component (assembly) along a direction.
+
+        Args:
+            moving (str): The body or component that slides.
+            direction (list[float]): The direction it slides (unit vector).
+            others (list[str] | None): What it must not hit; every other one.
+            axis_frame (str): ``assembly``, or ``moving`` for a direction in
+                the moving component's own axes.
+            range_mm (list[float] | None): ``[from, to]``, 0 inside it.
+            step_mm (float): The coarse step.
+            tolerance_mm (float): How finely contacts are found.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``positive`` and ``negative`` first
+            contacts and what they hit, ``free_travel_mm`` and the samples,
+            or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="linear_travel is not implemented by this adapter",
+        )
+
+    async def enclosed_volume(
+        self,
+        components: list[str] | None = None,
+        box_mm: list[float] | None = None,
+        min_volume_mm3: float = 0.01,
+    ) -> AdapterResult[dict[str, Any]]:
+        """Measure the cavities components (or a part's bodies) close between them.
+
+        Args:
+            components (list[str] | None): The components (or bodies); all
+                shown ones when None.
+            box_mm (list[float] | None): Where to look; around them when None.
+            min_volume_mm3 (float): Smaller cavities are ignored.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``closed``, ``cavities`` and
+            ``total_mm3``, or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="enclosed_volume is not implemented by this adapter",
+        )
+
     async def volume_by_plane(
         self,
         plane: str | None = None,
@@ -2585,6 +2851,37 @@ class SolidWorksAdapter(ABC):
         return AdapterResult(
             status=AdapterResultStatus.ERROR,
             error="volume_by_plane is not implemented by this adapter",
+        )
+
+    async def cross_section(
+        self,
+        plane: str | None = None,
+        point_mm: list[float] | None = None,
+        normal: list[float] | None = None,
+        axis: list[float] | None = None,
+        axis_point_mm: list[float] | None = None,
+        include: list[str] | None = None,
+    ) -> AdapterResult[dict[str, Any]]:
+        """The section of the active part, or assembly, by a plane.
+
+        Args:
+            plane (str | None): A reference plane's name.
+            point_mm (list[float] | None): Or a point on the plane, mm.
+            normal (list[float] | None): And its normal (a unit vector).
+            axis (list[float] | None): The direction of an axis for the
+                outlines' radii (a unit vector); None for no radii.
+            axis_point_mm (list[float] | None): A point on that axis, mm.
+            include (list[str] | None): Only these bodies (part) or
+                components (assembly); all when None.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: The section's regions and loops,
+            each loop's area, perimeter, box and radii, and the net area, or
+            error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="cross_section is not implemented by this adapter",
         )
 
     async def set_density(
@@ -2625,13 +2922,19 @@ class SolidWorksAdapter(ABC):
         )
 
     async def suppress_feature(
-        self, name: str, suppress: bool = True
+        self,
+        name: str,
+        suppress: bool = True,
+        configurations: str | list[str] | None = None,
     ) -> AdapterResult[dict[str, Any]]:
-        """Suppress or unsuppress a named feature.
+        """Suppress or unsuppress a named feature, mate or component.
 
         Args:
-            name (str): Feature name.
+            name (str): Feature, mate or component name.
             suppress (bool): True to suppress, False to unsuppress.
+            configurations (str | list[str] | None): Change it only there:
+                ``"this"``, ``"all"`` or names; None for the active
+                configuration. Callers pass it only when given.
 
         Returns:
             AdapterResult[dict[str, Any]]: The resulting state, or error.
@@ -2639,6 +2942,26 @@ class SolidWorksAdapter(ABC):
         return AdapterResult(
             status=AdapterResultStatus.ERROR,
             error="suppress_feature is not implemented by this adapter",
+        )
+
+    async def manage_configurations(
+        self, action: str, name: str, new_name: str | None = None
+    ) -> AdapterResult[dict[str, Any]]:
+        """Add, activate, rename or delete a configuration of the active document.
+
+        Args:
+            action (str): ``add`` (a copy of the active one, made active),
+                ``activate``, ``rename`` or ``delete``.
+            name (str): The configuration.
+            new_name (str | None): The new name, for ``rename``.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: ``action``, ``configuration``,
+            ``active``, ``previously_active`` and ``configurations``, or error.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="manage_configurations is not implemented by this adapter",
         )
 
     async def rename_feature(
@@ -2828,30 +3151,40 @@ class SolidWorksAdapter(ABC):
 
     # Dimension Operations
     @abstractmethod
-    async def get_dimension(self, name: str) -> AdapterResult[dict[str, Any]]:
+    async def get_dimension(
+        self, name: str, configurations: str | list[str] | None = None
+    ) -> AdapterResult[dict[str, Any]]:
         """Get the value of a dimension.
 
         Args:
             name (str): The name value.
+            configurations (str | list[str] | None): Also read it in these
+                configurations: ``"this"``, ``"all"`` or names. Callers pass
+                it only when given, so an adapter without it still works.
 
         Returns:
-            AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``.
+            AdapterResult[dict[str, Any]]: ``value``, ``units`` and ``kind``;
+            with ``configurations``, ``by_configuration``.
         """
         pass
 
     @abstractmethod
     async def set_dimension(
-        self, name: str, value: float
+        self, name: str, value: float, configurations: str | list[str] | None = None
     ) -> AdapterResult[dict[str, Any]]:
         """Set the value of a dimension.
 
         Args:
             name (str): The name value.
             value (float): The value value.
+            configurations (str | list[str] | None): Set it only there:
+                ``"this"``, ``"all"`` or names. Callers pass it only when
+                given, so an adapter without it still works.
 
         Returns:
             AdapterResult[dict[str, Any]]: ``old_value``, ``new_value``, ``units``
-            and ``kind``.
+            and ``kind``; with ``configurations``, also ``configurations``
+            (those reached) and ``by_configuration``.
         """
         pass
 
@@ -2955,6 +3288,19 @@ class SolidWorksAdapter(ABC):
         return AdapterResult(
             status=AdapterResultStatus.ERROR,
             error="create_thread is not implemented by this adapter",
+        )
+
+    async def create_helix(
+        self, params: HelixParameters
+    ) -> AdapterResult[dict[str, Any]]:
+        """Make a helix or spiral on a new circle sketch.
+
+        Returns:
+            AdapterResult[dict[str, Any]]: Error unless the adapter implements it.
+        """
+        return AdapterResult(
+            status=AdapterResultStatus.ERROR,
+            error="create_helix is not implemented by this adapter",
         )
 
     async def create_hole_wizard_hole(

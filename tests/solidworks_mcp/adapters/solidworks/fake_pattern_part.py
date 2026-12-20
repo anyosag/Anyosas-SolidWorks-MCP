@@ -9,7 +9,11 @@ not a seed). Any other feature repeats nothing.
 The three feature calls build as SolidWorks 2026 was seen to (Aggrewell
 enclosure lid): nothing when a selected feature is one another selected
 pattern repeats, seeds of seeds included; a feature otherwise. The features
-each call saw are in :attr:`FakePatternPart.calls`.
+each call saw are in :attr:`FakePatternPart.calls`. A feature made answers
+``GetFaceCount``, ``GetErrorCode2`` and ``IsSuppressed`` as the part's
+:attr:`~FakePatternPart.faces_made`, :attr:`~FakePatternPart.error` and
+:attr:`~FakePatternPart.suppressed` say; with ``faces_made`` None it has none
+of them, like a feature whose faces can't be read.
 """
 
 from __future__ import annotations
@@ -67,6 +71,9 @@ class FakePatternPart:
         calls: The features selected (not planes or axes) at each call.
         type_reads: Every feature whose ``GetTypeName2`` was read.
         refuse_all: Make every call build nothing.
+        faces_made: Each feature made's ``GetFaceCount``; None, no such member.
+        error: Its ``GetErrorCode2`` as ``(code, is_warning)``; 0 by default.
+        suppressed: Its ``IsSuppressed``.
     """
 
     def __init__(self) -> None:
@@ -75,6 +82,9 @@ class FakePatternPart:
         self.calls: list[list[str]] = []
         self.type_reads: list[str] = []
         self.refuse_all = False
+        self.faces_made: int | None = None
+        self.error: tuple[int, bool] = (0, False)
+        self.suppressed = False
         self.Extension = SimpleNamespace(SelectByID2=self._select_by_id)
         self.FeatureManager = SimpleNamespace(
             FeatureLinearPattern5=lambda *_a: self._build("LPattern"),
@@ -127,7 +137,23 @@ class FakePatternPart:
         refused = self.refuse_all or any(
             seed in chosen for name in chosen for seed in self.repeats(name)
         )
-        return None if refused else SimpleNamespace(Name=f"{kind}{len(self.calls)}")
+        return None if refused else self._made(f"{kind}{len(self.calls)}")
+
+    def _made(self, name: str) -> Any:
+        """The feature a call made, answering as the part's attributes say."""
+        made = SimpleNamespace(Name=name)
+        if self.faces_made is None:
+            return made
+        code, warning = self.error
+
+        def error_code(is_warning: Any) -> int:
+            is_warning.value = warning
+            return code
+
+        made.GetFaceCount = lambda: self.faces_made
+        made.GetErrorCode2 = error_code
+        made.IsSuppressed = lambda: self.suppressed
+        return made
 
 
 class FakeAdapter:

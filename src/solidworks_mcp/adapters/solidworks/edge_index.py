@@ -16,6 +16,14 @@ reads the part lazily and keeps what it has read:
   before it is described;
 * each edge's description (``face_selection.describe_edge``), read once.
 
+Bodies, faces and edges are read through ``IDispatch.Invoke``
+(``raw_dispatch.call``), and the faces and edges kept are wrapped without
+a round trip (``raw_dispatch.wrap``). Through pywin32's own wrappers each
+face and edge cost two round trips to wrap and one a name to flag: on a
+copy of TubeRack_v9 (4,283 faces, 10,055 edges) ``select_edges`` with five
+feature sources and an ``inside_box`` took 421 s that way, most of it
+wrapping and flagging objects read once (``probe_select_edges_speed.py``).
+
 An edge lies on both faces it bounds, so it can lie inside a box only if
 both faces' boxes reach the box. With the identity checked, an edge listed by
 only one face near the box is left out unread. On a merged body one face
@@ -53,7 +61,7 @@ from __future__ import annotations
 import math
 import os
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,6 +73,7 @@ from .com_utils import as_list
 from .com_utils import attempt as _attempt
 from .com_utils import flag as _flag
 from .face_selection import describe_edge
+from .raw_dispatch import call, wrap, wrap_all
 
 #: ``((xmin, ymin, zmin), (xmax, ymax, zmax))`` in metres.
 Box = tuple[tuple[float, float, float], tuple[float, float, float]]
@@ -87,6 +96,25 @@ SECONDS_PER_EDGE = 0.1
 #: :func:`scan_limit` when ``SOLIDWORKS_MCP_EDGE_SCAN_LIMIT`` isn't set:
 #: about 50 s of describing.
 DEFAULT_SCAN_LIMIT = 500
+
+#: ``swSelectType_e`` for ``SelectByRay``: swSelEDGES and swSelFACES.
+SEL_TYPES = {"EDGE": 1, "FACE": 2}
+
+#: The directions a ray pick is fired along through the point, as
+#: ``geometry_query.RAY_DIRECTIONS``.
+RAY_DIRECTIONS: tuple[Point, ...] = (
+    (1.0, 0.0, 0.0),
+    (-1.0, 0.0, 0.0),
+    (0.0, 1.0, 0.0),
+    (0.0, -1.0, 0.0),
+    (0.0, 0.0, 1.0),
+    (0.0, 0.0, -1.0),
+)
+
+#: How far behind the point a ray pick starts, and the ray's radius, metres
+#: (0.01 mm: ``holes.pick_face`` starts its ray that far off the face).
+RAY_BACK_M = 1e-5
+RAY_RADIUS_M = 1e-5
 
 
 def scan_limit() -> int:
@@ -277,6 +305,9 @@ class PartIndex:
         # id(edge) -> its description; the edge is held so its id stays its.
         self._info: dict[int, tuple[Any, dict[str, Any]]] = {}
         self._flagged: dict[int, tuple[Any, set[str]]] = {}
+        self._manager: Any = None
+        # Faces found by pick_face, one per COM object.
+        self._picked: list[IndexedFace] = []
 
     # -- reads ---------------------------------------------------------------
 
@@ -300,9 +331,10 @@ class PartIndex:
         """``IBody2.GetBodyBox``, read once."""
         if not body.box_read:
             body.box_read = True
-            self.flag_once(body.handle, "GetBodyBox")
             body.box = box_from_corners(
-                _attempt(self._adapter, lambda: body.handle.GetBodyBox())
+                _attempt(
+                    self._adapter, lambda: call(body.handle, "IBody2", "GetBodyBox")
+                )
             )
             self.counts["body_boxes"] += 1
         return body.box
@@ -311,7 +343,7 @@ class PartIndex:
         """``IBody2.Name`` (a property), read once."""
         if not body.name_read:
             body.name_read = True
-            name = _attempt(self._adapter, lambda: body.handle.Name)
+            name = _attempt(self._adapter, lambda: call(body.handle, "IBody2", "Name"))
             body.name = str(name) if name else None
         return body.name
 
@@ -334,9 +366,12 @@ class PartIndex:
     def faces(self, body: IndexedBody) -> list[IndexedFace]:
         """A body's faces (``IBody2.GetFaces``), read once."""
         if body.faces is None:
-            self.flag_once(body.handle, "GetFaces")
-            raw = as_list(_attempt(self._adapter, lambda: body.handle.GetFaces()))
-            body.faces = [IndexedFace(face) for face in raw]
+            listed = _attempt(
+                self._adapter, lambda: call(body.handle, "IBody2", "GetFaces")
+            )
+            body.faces = [
+                IndexedFace(face) for face in wrap_all(listed, "IFace2", "GetFaces")
+            ]
         return body.faces
 
     def face_box(self, face: IndexedFace) -> Box | None:
@@ -344,16 +379,15 @@ class PartIndex:
         if not face.box_read:
             limits.check("reading face boxes")
             face.box_read = True
-            self.flag_once(face.handle, "GetBox")
             face.box = box_from_corners(
-                _attempt(self._adapter, lambda: face.handle.GetBox())
+                _attempt(self._adapter, lambda: call(face.handle, "IFace2", "GetBox"))
             )
             self.counts["face_boxes"] += 1
         return face.box
 
     def _raw_edges(self, face: Any) -> list[Any]:
-        self.flag_once(face, "GetEdges")
-        return as_list(_attempt(self._adapter, lambda: face.GetEdges()))
+        listed = _attempt(self._adapter, lambda: call(face, "IFace2", "GetEdges"))
+        return wrap_all(listed, "IEdge", "GetEdges")
 
     def read_edges(self, faces: list[IndexedFace]) -> None:
         """Read the edges of each face not read yet, one handle per edge.
@@ -400,8 +434,10 @@ class PartIndex:
     def body_edges(self, body: IndexedBody) -> list[Any]:
         """A body's edges (``IBody2.GetEdges``), read once, each once."""
         if body.edges is None:
-            self.flag_once(body.handle, "GetEdges")
-            raw = as_list(_attempt(self._adapter, lambda: body.handle.GetEdges()))
+            listed = _attempt(
+                self._adapter, lambda: call(body.handle, "IBody2", "GetEdges")
+            )
+            raw = wrap_all(listed, "IEdge", "GetEdges")
             body.edges = (
                 [self._edges.get(e) for e in raw] if self.edge_identity else raw
             )
@@ -426,8 +462,10 @@ class PartIndex:
         total = 0
         for body in bodies:
             if body.edges is None:
-                self.flag_once(body.handle, "GetEdgeCount")
-                count = _attempt(self._adapter, lambda b=body: b.handle.GetEdgeCount())
+                count = _attempt(
+                    self._adapter,
+                    lambda b=body: call(b.handle, "IBody2", "GetEdgeCount"),
+                )
                 if (
                     isinstance(count, int)
                     and not isinstance(count, bool)
@@ -511,19 +549,21 @@ class PartIndex:
     def face_at(
         self, point_mm: list[float], bodies: list[IndexedBody] | None = None
     ) -> IndexedFace:
-        """The face through ``point_mm``, measuring only faces whose box is near it.
+        """The face through ``point_mm``: SolidWorks' pick, else the faces near it.
 
-        The closest within 0.01 mm; on a tie the first in body and face order,
-        as ``FaceEdgeSelector.face_at_point`` picks.
+        :meth:`pick_face` first. When its pick doesn't pass through the point,
+        the faces whose box is near it are measured: the closest within
+        0.01 mm, on a tie the first in body and face order, as
+        ``FaceEdgeSelector.face_at_point`` picks. That reads every face's box
+        once per part state.
 
         Raises:
             LookupError: No face passes within 0.01 mm of the point.
         """
-        point = (
-            float(point_mm[0]) / 1000.0,
-            float(point_mm[1]) / 1000.0,
-            float(point_mm[2]) / 1000.0,
-        )
+        picked = self.pick_face(point_mm, bodies)
+        if picked is not None:
+            return picked
+        point = _metres(point_mm)
         reach = ON_FACE_M + BOX_SLACK_M
         best: tuple[float, IndexedFace] | None = None
         for body in self.bodies() if bodies is None else bodies:
@@ -538,6 +578,193 @@ class PartIndex:
         if best is None or best[0] > ON_FACE_M:
             raise LookupError(f"No face found at point {list(point_mm)} mm.")
         return best[1]
+
+    # -- SolidWorks' own pick ------------------------------------------------
+
+    def _pick(self, kind: str, point: Point, keep: Callable[[Any], bool]) -> Any:
+        """The first ``kind`` (``"FACE"``, ``"EDGE"``) SolidWorks' picks find that ``keep`` takes.
+
+        Finding an entity at a point by boxes reads every face's box first: on
+        MMPLA_Base_v38 (about 8,800 faces, 2026-12-15) that was most of the
+        78-83 s each ``between_faces`` query took, and it is paid again after
+        every rebuild. A pick is a handful of calls:
+
+        * ``SelectByID2("", kind, x, y, z)`` first. It picks along the view
+          direction through the point (``features._BodyEntityPicker``), so an
+          entity hidden behind another comes back as the one in front: on the
+          probe's plate (2026-12-15) it gave, for points on 20 faces, the top
+          face 2 mm away 9 times and nothing 11 times.
+        * Then ``IModelDocExtension.SelectByRay`` along +-X, +-Y and +-Z, each
+          from :data:`RAY_BACK_M` behind the point, through it, as
+          ``holes.pick_face`` and ``geometry_query`` fire theirs: whatever the
+          view, the entity through the point is the first one each ray meets.
+
+        Each pick is appended and taken back at once (``ISelectionMgr.DeSelect2``),
+        so the selection is as it was, as ``features._BodyEntityPicker.pick_edge_at``
+        does; ``SelectByRay`` appends whatever its ``Append`` says (pitfall,
+        ``geometry_query.pick_search``). A pick that selects anything but
+        one entity is not used.
+
+        Returns:
+            Any: The first entity ``keep`` takes; None when no pick gave one,
+            or the selection can't be read.
+
+        Raises:
+            RuntimeError: A pick could not be taken back.
+        """
+        from .features import _null_callout
+
+        limits.check(f"picking {kind.lower()}s")
+        model = self.model
+        manager = self._selection_manager()
+        before = None if manager is None else self._selected_count(manager)
+        if before is None:
+            return None
+        sel_type = SEL_TYPES[kind]
+        tries: list[Callable[[], Any]] = [
+            lambda: model.Extension.SelectByID2(
+                "", kind, *point, True, 0, _null_callout(), 0
+            )
+        ]
+        for d in RAY_DIRECTIONS:
+            start = [c - RAY_BACK_M * u for c, u in zip(point, d, strict=True)]
+            tries.append(
+                lambda s=start, d=d: model.Extension.SelectByRay(
+                    *s, *d, RAY_RADIUS_M, sel_type, True, 0, 0
+                )
+            )
+        for attempt in tries:
+            self.counts[f"{kind.lower()}_picks"] += 1
+            entity = self._one_pick(manager, before, attempt)
+            if entity is not None and keep(entity):
+                return entity
+        return None
+
+    def _one_pick(self, manager: Any, before: int, attempt: Callable[[], Any]) -> Any:
+        """Run one pick: the one entity it selected, taken back at once; else None."""
+        picked = _attempt(self._adapter, attempt, False)
+        after = self._selected_count(manager) if picked else before
+        if after is None or after <= before:
+            return None
+        entity = None
+        if after == before + 1:
+            entity = _attempt(
+                self._adapter, lambda: manager.GetSelectedObject6(after, -1)
+            )
+        self._take_back(manager, before, after)
+        return entity
+
+    def _near(self, entity: Any, point: Point, within_m: float) -> bool:
+        """Whether ``entity`` passes within ``within_m`` of ``point`` (``GetClosestPointOn``)."""
+        measured = self.distance(entity, point)
+        return measured is not None and measured <= within_m
+
+    def pick_edge(self, point_mm: list[float], within_m: float) -> Any:
+        """The edge SolidWorks' picks find at ``point_mm``, within ``within_m`` of it.
+
+        :meth:`_pick`, keeping the first edge whose closest point
+        (``GetClosestPointOn``) is that near.
+
+        Returns:
+            Any: The edge (this index's handle for it once the identity is
+            known), or None.
+
+        Raises:
+            RuntimeError: A pick could not be taken back.
+        """
+        point = _metres(point_mm)
+        edge = self._pick("EDGE", point, lambda e: self._near(e, point, within_m))
+        if edge is None:
+            return None
+        self.counts["edges_picked"] += 1
+        return self.canonical(edge)
+
+    def pick_face(
+        self, point_mm: list[float], bodies: list[IndexedBody] | None = None
+    ) -> IndexedFace | None:
+        """The face SolidWorks' picks find through ``point_mm``.
+
+        :meth:`_pick`, keeping the first face that lies on one of ``bodies``
+        (the part's solid bodies by default) and passes within 0.01 mm of the
+        point (``GetClosestPointOn``). A point on the edge between two faces
+        may give either face.
+
+        Returns:
+            IndexedFace | None: The face, the same object for the same face;
+            None when no pick found one through the point.
+
+        Raises:
+            RuntimeError: A pick could not be taken back.
+        """
+        point = _metres(point_mm)
+        face = self._pick(
+            "FACE",
+            point,
+            lambda f: self._on_bodies(f, bodies) and self._near(f, point, ON_FACE_M),
+        )
+        if face is None:
+            return None
+        self.counts["faces_picked"] += 1
+        for kept in self._picked:
+            if sw_type_info.same_com_object(kept.handle, face):
+                return kept
+        indexed = IndexedFace(face)
+        self._picked.append(indexed)
+        return indexed
+
+    def _on_bodies(self, face: Any, bodies: list[IndexedBody] | None) -> bool:
+        """Whether ``face`` lies on one of ``bodies`` (all solid bodies by default)."""
+        body = wrap(
+            _attempt(self._adapter, lambda: call(face, "IFace2", "GetBody")),
+            "IBody2",
+            "GetBody",
+        )
+        return any(
+            sw_type_info.same_com_object(held.handle, body)
+            for held in (self.bodies() if bodies is None else bodies)
+        )
+
+    def _selection_manager(self) -> Any:
+        """The part's ``ISelectionMgr``, read once and flagged."""
+        if self._manager is None:
+            model = self.model
+            manager = _attempt(self._adapter, lambda: model.SelectionManager)
+            if manager is None:
+                return None
+            for name in ("GetSelectedObjectCount2", "GetSelectedObject6", "DeSelect2"):
+                self.flag_once(manager, name)
+            self._manager = manager
+        return self._manager
+
+    def _selected_count(self, manager: Any) -> int | None:
+        """How many objects are selected, or None when it doesn't read."""
+        count = _attempt(self._adapter, lambda: manager.GetSelectedObjectCount2(-1))
+        if isinstance(count, bool) or not isinstance(count, int):
+            return None
+        return count
+
+    def _take_back(self, manager: Any, before: int, after: int) -> None:
+        """Deselect what a trial pick added, from the last one back.
+
+        Raises:
+            RuntimeError: The selection didn't go back to ``before`` objects.
+        """
+        for index in range(after, before, -1):
+            _attempt(self._adapter, lambda i=index: manager.DeSelect2(i, -1))
+        if self._selected_count(manager) != before:
+            raise RuntimeError(
+                "A trial pick with SelectByID2 could not be taken back, so the "
+                "selection may hold a face that was not asked for."
+            )
+
+
+def _metres(point_mm: list[float]) -> Point:
+    """``point_mm`` in metres."""
+    return (
+        float(point_mm[0]) / 1000.0,
+        float(point_mm[1]) / 1000.0,
+        float(point_mm[2]) / 1000.0,
+    )
 
 
 def update_stamp(adapter: Any, model: Any) -> int | None:

@@ -61,6 +61,8 @@ ADAPTER_FREE_TOOLS = {
     # schemas of its tools. No SolidWorks involved.
     "enable_tool_groups",
     "describe_tool_inputs",
+    # The server's own version and commit, read from its checkout.
+    "server_info",
     # These refuse honestly instead of inventing a result.
     "create_section_view",
     "create_detail_view",
@@ -84,6 +86,8 @@ ADAPTER_FREE_TOOLS = {
     # stat the referenced template files. No SolidWorks session involved.
     "list_template_library",
     "save_to_template_library",
+    # Arithmetic on its inputs: the spring rate, lengths and stresses.
+    "calculate_spring",
 }
 
 
