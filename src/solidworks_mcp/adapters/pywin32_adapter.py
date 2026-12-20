@@ -2989,7 +2989,7 @@ class PyWin32Adapter(
         """The process id of the SolidWorks behind a bound ROT entry.
 
         ``ISldWorks.GetProcessID``: how the shared ``SldWorks.Application``
-        entry, whose name says nothing, is told apart (COM pitfall #66).
+        entry, whose name says nothing, is told apart (COM pitfall #68).
 
         Args:
             raw: The entry's object, as ``IDispatch``.

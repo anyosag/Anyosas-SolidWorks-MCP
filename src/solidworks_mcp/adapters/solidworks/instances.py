@@ -22,7 +22,7 @@ bound it stays on that SolidWorks: when it exits, calls return
 ``solidworks_unavailable`` (they never move to another SolidWorks, which
 could be another agent's) until the server is restarted.
 
-How a SolidWorks is found (:class:`SolidWorksProcesses`, COM pitfall #66). A
+How a SolidWorks is found (:class:`SolidWorksProcesses`, COM pitfall #68). A
 running SolidWorks can have two kinds of ROT entry, and may have neither:
 
 * one of its own, ``SolidWorks_PID_<pid>``, whose name gives its process id.

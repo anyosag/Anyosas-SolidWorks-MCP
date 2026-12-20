@@ -14,7 +14,7 @@ SolidWorks haven't run yet.
   parts in both SolidWorks (never saved, closed at the end).
 - Start a second SolidWorks directly: `Start-Process "C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe"`.
   So far only a SolidWorks started this way had an entry of its own; ones
-  started from the 3DEXPERIENCE launcher had none (COM pitfall #66). Record
+  started from the 3DEXPERIENCE launcher had none (COM pitfall #68). Record
   both:
 
   ```powershell
@@ -25,7 +25,7 @@ SolidWorks haven't run yet.
   or A or B shows a license message, stop: this edition's license allows one
   session, and the feature can't help here.
 - Record how each was started, and which ROT entries each has (COM pitfall
-  #66). Both commands only read: the second reads the ROT's names and binds
+  #68). Both commands only read: the second reads the ROT's names and binds
   nothing. Run the second from this branch's worktree:
 
   ```powershell
@@ -41,7 +41,7 @@ SolidWorks haven't run yet.
   - both A and B have one, or one of them does: run the whole plan;
   - neither does: only the one holding the shared entry can be reached. Run
     step 10 alone, which checks the error names the other, and stop.
-    Record both outputs for pitfall #66.
+    Record both outputs for pitfall #68.
 
 ## Servers under test
 
@@ -167,7 +167,7 @@ entry with `get_model_info`.
 ## What this plan settles
 
 - How SolidWorks registers on this install: which sessions get an entry of
-  their own (`SolidWorks_PID_<pid>`), by how they were started (pitfall #66),
+  their own (`SolidWorks_PID_<pid>`), by how they were started (pitfall #68),
   and that binding either entry gives a working `ISldWorks` whose
   `GetProcessID` is that session's.
 - That two sessions can run at once under one 3DEXPERIENCE license.

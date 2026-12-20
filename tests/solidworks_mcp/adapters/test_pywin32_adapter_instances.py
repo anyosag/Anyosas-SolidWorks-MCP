@@ -3,7 +3,7 @@
 Two SolidWorks run: A (process 43888, started first) and B (51200). Unless a
 test says otherwise each has an entry of its own, ``SolidWorks_PID_<pid>``,
 in the running object table; some tests start one with only the shared
-``SldWorks.Application`` entry, or with none (COM pitfall #66). The table,
+``SldWorks.Application`` entry, or with none (COM pitfall #68). The table,
 the windows and the processes are faked (``solidworks/fake_rot.py``,
 ``solidworks/fake_user32.py``), so no SolidWorks is bound or started.
 """
@@ -658,7 +658,7 @@ def test_the_rot_is_read_through_pythoncom_by_default(
     assert processes.register is server._sessions
 
 
-# ---- a SolidWorks without an entry of its own (COM pitfall #66) --------------
+# ---- a SolidWorks without an entry of its own (COM pitfall #68) --------------
 
 
 def _only_the_shared_entry(machine: _Machine, *, second: bool = False) -> None:

@@ -345,7 +345,7 @@ updated 2026-04-24.
   its own: the ones started from the 3DEXPERIENCE launcher had none (only
   the shared one, while no other held it), and the one started directly
   (`Start-Process` on the full `SLDWORKS.exe` path) had one (COM pitfall
-  #66). So two agents get two SolidWorks only when one of them has its own
+  #68). So two agents get two SolidWorks only when one of them has its own
   entry: start the second directly. The error names a SolidWorks the
   server can't reach.
   - `auto`: a running SolidWorks no other live server is bound to; of

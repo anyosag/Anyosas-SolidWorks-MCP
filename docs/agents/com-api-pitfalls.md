@@ -933,7 +933,7 @@ Found 2026-10-13 building `rebuild_model` diagnostics (#106).
   and restarting SolidWorks every N documents (the 3DEXPERIENCE edition
   would not relaunch from `sldworks.exe` directly for the harness; on
   2026-12-19 a session started with `Start-Process` on the full
-  `SLDWORKS.exe` path did run, #66).
+  `SLDWORKS.exe` path did run, #68).
 - **Harness rule:** after a crash, `connect()` would COM-launch a bare
   `SLDWORKS.exe -Embedding` per test and crash it again. The live fixtures now
   stop the run when SolidWorks is not running. Use `-x` for live runs.
@@ -2032,7 +2032,7 @@ edge holds, not by a point taken off the curve.
 
 ---
 
-## 66. A SolidWorks may have no entry of its own in the running object table
+## 68. A SolidWorks may have no entry of its own in the running object table
 
 **Symptom:** with `SOLIDWORKS_MCP_SOLIDWORKS_PID` set to a running
 SolidWorks' process id, or to `auto`, the server found no SolidWorks to bind.

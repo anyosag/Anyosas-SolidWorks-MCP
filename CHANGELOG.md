@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SOLIDWORKS_MCP_SOLIDWORKS_PID` in the server's environment picks the
   instance: through its own entry (`SolidWorks_PID_<pid>`), or through the
   shared entry after asking it `GetProcessID`, since not every SolidWorks
-  has an entry of its own (COM pitfall #66; one that has neither is named in
+  has an entry of its own (COM pitfall #68; one that has neither is named in
   the error as out of reach). A process id binds
   that SolidWorks only, and `auto` binds a running SolidWorks no other live
   server is bound to, the one started last when several are free: the one

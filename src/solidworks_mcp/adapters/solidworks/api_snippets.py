@@ -281,7 +281,7 @@ namespace SolidWorksMcpSnippets
         // The SolidWorks the server drives, when several run: its own entry
         // in the running object table (SolidWorks_PID_<pid>), else the shared
         // SldWorks.Application entry when that one is it. Not every session
-        // has an entry of its own (COM pitfall #66).
+        // has an entry of its own (COM pitfall #68).
         public static object Attach(int solidworksPid)
         {
             if (solidworksPid <= 0) return Marshal.GetActiveObject("SldWorks.Application");

@@ -243,7 +243,7 @@ only the general listing, and a second one started from the launcher beside
 a first had none until the first closed. A SolidWorks with neither can't be
 driven, and the error says which process that is. So two agents get two
 SolidWorks only when at least one of them is listed by its process id. The
-details are in COM pitfall #66 (`docs/agents/com-api-pitfalls.md`).
+details are in COM pitfall #68 (`docs/agents/com-api-pitfalls.md`).
 
 So far, a SolidWorks started directly from its program file did list itself
 by process id. Start the second SolidWorks that way, not from the launcher:

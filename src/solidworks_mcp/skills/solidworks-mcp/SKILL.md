@@ -25,10 +25,10 @@ checking the result, and what doesn't work yet.
   share a title, and that title is refused (`invalid_input`, naming both
   files): give the file name with its extension, or the path.
   A `warning` saying another MCP server is on the same document means two
-  clients are editing it: tell the user. Agents sharing one SolidWorks take
+  clients are editing it: tell the user. Clients sharing one SolidWorks take
   turns (`active_document_changed`); with a second SolidWorks running and
   `SOLIDWORKS_MCP_SOLIDWORKS_PID=auto` in the server's settings, each
-  server binds its own and they work at once.
+  client's server binds its own and they work at once.
 - Calls that don't depend on each other can share one message: Claude Code
   runs them one after another, and the server keeps a short pause between
   SolidWorks calls on purpose (driving SolidWorks back-to-back crashes it).

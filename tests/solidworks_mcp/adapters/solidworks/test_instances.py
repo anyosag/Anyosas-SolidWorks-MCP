@@ -3,7 +3,7 @@
 The running object table, the process list and the SolidWorks objects are
 faked (``fake_rot.py``); no SolidWorks is bound.
 
-Live findings the cases follow (COM pitfall #66): a SolidWorks may have an
+Live findings the cases follow (COM pitfall #68): a SolidWorks may have an
 entry of its own (``SolidWorks_PID_<pid>``), the shared ``SldWorks.Application``
 entry, both, or neither. One started from the 3DEXPERIENCE launcher had only
 the shared one (2026-12-19); a second one started beside a first had none
